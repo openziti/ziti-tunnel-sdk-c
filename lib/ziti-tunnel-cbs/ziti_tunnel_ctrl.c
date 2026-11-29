@@ -49,6 +49,8 @@
 static model_map instances;
 
 static void on_ziti_event(ziti_context ztx, const ziti_event_t *event);
+static void on_service(ziti_context ziti_ctx, ziti_service *service, int status, void *tnlr_ctx);
+static void apply_intercept_only_mode(void);
 
 static const char * cfg_types[] = { "ziti-tunneler-client.v1", "intercept.v1", "ziti-tunneler-server.v1", "host.v1", NULL };
 
@@ -91,7 +93,18 @@ typedef struct api_update_req_s {
     const char *errmsg;
 } api_update_req;
 
+#ifndef _WIN32
 static uv_signal_t sigusr1;
+static uv_once_t sigusr1_once = UV_ONCE_INIT;
+
+// the handle is static and stays registered with the loop for good: initializing it again would corrupt the loop's
+// handle queue
+static void init_sigusr1(void) {
+    uv_signal_init(CMD_CTX.loop, &sigusr1);
+    uv_signal_start(&sigusr1, on_sigdump, SIGUSR1);
+    uv_unref((uv_handle_t *) &sigusr1);
+}
+#endif
 
 const ziti_tunnel_ctrl* ziti_tunnel_init_cmd(uv_loop_t *loop, tunneler_context tunnel_ctx, event_cb on_event) {
     CMD_CTX.loop = loop;
@@ -102,11 +115,13 @@ const ziti_tunnel_ctrl* ziti_tunnel_init_cmd(uv_loop_t *loop, tunneler_context t
     CMD_CTX.ctrl.get_ziti = get_ziti;
 
 #ifndef _WIN32
-    uv_signal_init(loop, &sigusr1);
-    uv_signal_start(&sigusr1, on_sigdump, SIGUSR1);
-    uv_unref((uv_handle_t *) &sigusr1);
+    uv_once(&sigusr1_once, init_sigusr1);
 #endif
 
+    // the mode may have been set before there was a tunneler
+    if (tunnel_ctx != NULL) {
+        apply_intercept_only_mode();
+    }
     return &CMD_CTX.ctrl;
 }
 
@@ -125,14 +140,73 @@ void ziti_tunnel_set_enroll_key_cb(ziti_enroll_key_cb cb, void *ctx) {
     CMD_CTX.enroll_key_ctx = ctx;
 }
 
-#if _WIN32
-#define realpath(rel, abs) _fullpath(abs, rel, MAX_PATH)
-#endif
+void ziti_tunnel_set_intercept_only(bool intercept_only) {
+    if (CMD_CTX.intercept_only != intercept_only) {
+        ZITI_LOG(INFO, "intercept-only %s", intercept_only ? "on: no new hosting" : "off");
+    }
+    CMD_CTX.intercept_only = intercept_only;
+    // applied even when unchanged: the tunneler's own flag may have been set apart from this one
+    if (CMD_CTX.tunnel_ctx != NULL) {
+        apply_intercept_only_mode();
+    }
+}
+
+static void rehost_service(ziti_context ztx, const ziti_service *service, int status, void *tnlr_ctx) {
+    if (status != ZITI_OK) {
+        ZITI_LOG(WARN, "not hosting service[%s]: %s", service ? service->name : "?", ziti_errorstr(status));
+        return;
+    }
+    on_service(ztx, (ziti_service *) service, ZITI_OK, tnlr_ctx);
+}
+
+// changes nothing for an identity that is already in line with the mode
+static void apply_intercept_only_mode(void) {
+    tunneler_context tnlr = CMD_CTX.tunnel_ctx;
+    ziti_tunneler_set_intercept_only(tnlr, CMD_CTX.intercept_only);
+    size_t asked = 0;
+    const char *id;
+    struct ziti_instance_s *inst;
+    MODEL_MAP_FOREACH(id, inst, &instances) {
+        asked += apply_intercept_only(inst, tnlr, ziti_service_available, rehost_service);
+    }
+    // the answers come from the SDK's cache before ziti_service_available() returns, so commit once, as a batch of
+    // service events does
+    if (asked > 0) {
+        ziti_tunnel_commit_routes(tnlr);
+    }
+}
 
 IMPL_ENUM(mfa_status, MFA_STATUS)
 
 void ziti_set_refresh_interval(unsigned long seconds) {
     refresh_interval = seconds;
+}
+
+void ziti_tunnel_set_dump_dir(const char *dir, const char *instance) {
+    FREE(CMD_CTX.dump_dir);
+    FREE(CMD_CTX.dump_instance);
+    if (dir == NULL) {
+        return;
+    }
+    size_t len = strlen(dir);
+    while (len > 0 && dir[len - 1] == PATH_SEP) {
+        len--;
+    }
+    CMD_CTX.dump_dir = calloc(len + 1, sizeof(char));
+    memcpy(CMD_CTX.dump_dir, dir, len);
+    if (instance != NULL) {
+        CMD_CTX.dump_instance = strdup(instance);
+    }
+}
+
+static bool dump_file_path(const char *name, const char *ext, char *out, size_t out_len) {
+    int written = snprintf(out, out_len, "%s%c%s%s%s.%s", CMD_CTX.dump_dir, PATH_SEP, name,
+                           CMD_CTX.dump_instance ? "." : "", CMD_CTX.dump_instance ? CMD_CTX.dump_instance : "", ext);
+    if (written < 0 || (size_t) written >= out_len) {
+        ZITI_LOG(ERROR, "dump file path for %s.%s under %s exceeds %zu bytes", name, ext, CMD_CTX.dump_dir, out_len);
+        return false;
+    }
+    return true;
 }
 
 static ziti_context get_ziti(const char *identifier) {
@@ -154,6 +228,26 @@ static char * dump_to_string(dumper dump, void *dump_ctx) {
     return val;
 }
 
+// the identifier's basename, not identity->name, which the controller supplies and can carry a separator or a
+// character illegal in a filename. The identifier is caller-supplied too, only its separators are stripped
+static void identity_dump_name(const char *identifier, char *out, size_t out_len) {
+    const char *base = identifier;
+    const char *fwd = strrchr(identifier, '/');
+    const char *back = strrchr(identifier, '\\');
+    if (fwd != NULL) {
+        base = fwd + 1;
+    }
+    if (back != NULL && back + 1 > base) {
+        base = back + 1;
+    }
+
+    size_t len = strlen(base);
+    if (len > 5 && strcmp(base + len - 5, ".json") == 0) {
+        len -= 5;
+    }
+    snprintf(out, out_len, "%.*s", (int) len, base);
+}
+
 static int dump_to_file_op(void* fp, const char *fmt, ...) {
     static char line[4096];
 
@@ -166,13 +260,13 @@ static int dump_to_file_op(void* fp, const char *fmt, ...) {
     return 0;
 }
 
-static void dump_to_file(dumper dump, void *dump_ctx, char* outputFile) {
+static bool dump_to_file(dumper dump, void *dump_ctx, char* outputFile) {
     FILE *fp;
     fp = fopen(outputFile, "w+");
     if(fp == NULL)
     {
         ZITI_LOG(ERROR, "Could not acquire file pointer of dump file: %s - %s", outputFile, strerror(errno));
-        return;
+        return false;
     }
     uv_timeval64_t dump_time;
     uv_gettimeofday(&dump_time);
@@ -187,6 +281,7 @@ static void dump_to_file(dumper dump, void *dump_ctx, char* outputFile) {
     dump(dump_ctx, dump_to_file_op, fp);
     fflush(fp);
     fclose(fp);
+    return true;
 }
 
 static void ip_dump(const tunnel_ip_stats *stats, dump_writer writer, void *writer_ctx) {
@@ -215,7 +310,9 @@ static void ip_dump(const tunnel_ip_stats *stats, dump_writer writer, void *writ
 }
 
 static void disconnect_identity(ziti_context ziti_ctx, void *tnlr_ctx) {
-    ZITI_LOG(INFO, "Disconnecting Identity %s", ziti_get_identity(ziti_ctx)->name);
+    // the identity is known only once it has authenticated
+    const ziti_identity *identity = ziti_get_identity(ziti_ctx);
+    ZITI_LOG(INFO, "Disconnecting Identity %s", identity != NULL ? identity->name : "<not authenticated>");
     remove_intercepts(ziti_ctx, tnlr_ctx);
     ziti_set_enabled(ziti_ctx, false);
 }
@@ -238,6 +335,7 @@ static int process_cmd(const tunnel_command *cmd, command_cb cb, void *ctx) {
             .data = NULL,
             .code = IPC_ERROR,
     };
+    char errorMsg[1024];
     ZITI_LOG(TRACE, "processing command[%s] with data[%s]", TunnelCommands.name(cmd->command), cmd->data);
     switch (cmd->command) {
         case TunnelCommand_LoadIdentity: {
@@ -281,11 +379,24 @@ static int process_cmd(const tunnel_command *cmd, command_cb cb, void *ctx) {
             int idx = 0;
             MODEL_MAP_FOREACH(key, inst, &instances) {
                 tunnel_identity_info *info = alloc_tunnel_identity_info();
+                // the controller reports the identity's name and id once the identity has authenticated
                 const ziti_identity *identity = ziti_get_identity(inst->ztx);
-                info->name = strdup(identity->name);
-                info->id = strdup(identity->id);
-                info->network = strdup(ziti_get_controller(inst->ztx));
+                if (identity != NULL) {
+                    info->name = strdup(identity->name);
+                    info->id = strdup(identity->id);
+                }
+                const char *controller = ziti_get_controller(inst->ztx);
+                if (controller == NULL || *controller == '\0') {
+                    controller = inst->controller_url;
+                }
+                if (controller != NULL) {
+                    info->network = strdup(controller);
+                }
                 info->config = strdup(key);
+                ziti_instance_sync_mfa_enrolled(inst);
+                info->authState = inst->auth_state;
+                info->authNeeds = inst->auth_needs;
+                info->mfaEnrolled = inst->mfa_enrolled;
 
                 id_list.identities[idx++] = info;
             }
@@ -321,6 +432,7 @@ static int process_cmd(const tunnel_command *cmd, command_cb cb, void *ctx) {
             }
 
             ziti_set_enabled(inst->ztx, on_off_id.onOff);
+            ziti_instance_set_enabled(inst, on_off_id.onOff);
             result.data = tunnel_command_to_json(cmd, MODEL_JSON_COMPACT, NULL);
             result.success = true;
             result.code = IPC_SUCCESS;
@@ -345,10 +457,16 @@ static int process_cmd(const tunnel_command *cmd, command_cb cb, void *ctx) {
             }
             const char *key;
             struct ziti_instance_s *inst;
-            struct json_object *json = dump.dump_path == NULL ? 
-                    json_object_new_object() : NULL;
+            tunnel_ziti_dump_result res = {0};
+            struct json_object *dumps = json_object_new_object();
             bool success = true;
+            bool matched = false;
             MODEL_MAP_FOREACH(key, inst, &instances) {
+                if (dump.identifier != NULL && strcmp(dump.identifier, inst->identifier) != 0) {
+                    continue;
+                }
+                matched = true;
+                // matched before the NULL checks: a requested identity still mid-auth has no ztx or identity yet
                 if (inst->ztx == NULL) {
                     continue;
                 }
@@ -356,45 +474,42 @@ static int process_cmd(const tunnel_command *cmd, command_cb cb, void *ctx) {
                 if (identity == NULL) {
                     continue;
                 }
-                if (dump.identifier != NULL && strcmp(dump.identifier, inst->identifier) != 0) {
+                char *dumpstr = dump_to_string((dumper) ziti_dump, inst->ztx);
+                json_object_object_add(dumps, inst->identifier, json_object_new_string(dumpstr));
+                free(dumpstr);
+                if (CMD_CTX.dump_dir == NULL) {
                     continue;
                 }
-                if (dump.dump_path == NULL) {
-                    char *dumpstr = dump_to_string((dumper) ziti_dump, inst->ztx);
-                    struct json_object *s = json_object_new_string(dumpstr);
-                    json_object_object_add(json, inst->identifier, s);
-                    free(dumpstr);
+                char file_name[MAXPATHLEN];
+                char dump_file[MAXPATHLEN];
+                identity_dump_name(inst->identifier, file_name, sizeof(file_name));
+                if (dump_file_path(file_name, "ziti", dump_file, sizeof(dump_file)) &&
+                    dump_to_file((dumper) ziti_dump, inst->ztx, dump_file)) {
+                    model_list_append(&res.files, strdup(dump_file));
                 } else {
-                    char dump_file[MAXPATHLEN];
-                    char* dump_path = realpath(dump.dump_path, NULL);
-
-                    if (dump_path != NULL) {
-                        snprintf(dump_file, sizeof(dump_file), "%s/%s.ziti", dump_path, identity->name);
-                        dump_to_file((dumper) ziti_dump, inst->ztx, dump_file);
-                    } else {
-                        ZITI_LOG(WARN, "Could not generate the ziti dump file, because the path is not found");
-                        success = false;
-                    }
+                    success = false;
                 }
             }
-            if (success) {
+            if (dump.identifier != NULL && !matched) {
+                result.success = false;
+                result.code = IPC_ERROR;
+                snprintf(errorMsg, sizeof(errorMsg), "No matching identifier found for %s", dump.identifier);
+                result.error = errorMsg;
+                ZITI_LOG(WARN, "%s", result.error);
+            } else if (success) {
                 result.success = true;
                 result.code = IPC_SUCCESS;
-                if (json) {
-                    result.data = strdup(json_object_to_json_string(json));
-                    json_object_put(json);
-                }
+                res.dumps = strdup(json_object_to_json_string(dumps));
+                result.data = tunnel_ziti_dump_result_to_json(&res, MODEL_JSON_COMPACT, NULL);
             } else {
                 result.success = false;
                 result.code = IPC_ERROR;
-            }
-
-            if (!result.success) {
-                char errorMsg[1024];
-                snprintf(errorMsg, sizeof(errorMsg),"No matching identifier found for %s", dump.identifier);
+                snprintf(errorMsg, sizeof(errorMsg), "Could not write the ziti dump to %s", CMD_CTX.dump_dir);
                 result.error = errorMsg;
                 ZITI_LOG(WARN, "%s", result.error);
             }
+            json_object_put(dumps);
+            free_tunnel_ziti_dump_result(&res);
             ZITI_LOG(INFO, "ziti dump finished ");
             free_tunnel_ziti_dump(&dump);
             break;
@@ -402,48 +517,39 @@ static int process_cmd(const tunnel_command *cmd, command_cb cb, void *ctx) {
 
         case TunnelCommand_IpDump: {
             ZITI_LOG(INFO, "ip dump started");
-            tunnel_ip_dump dump = {0};
-            if (cmd->data != NULL && parse_tunnel_ip_dump(&dump, cmd->data, strlen(cmd->data)) < 0) {
-                result.success = false;
-                result.error = "invalid command";
-                free_tunnel_ip_dump(&dump);
-                break;
-            }
-            tunnel_ip_stats stats = {0};
-            ziti_tunnel_get_ip_stats(&stats);
-            result.data = tunnel_ip_stats_to_json(&stats, MODEL_JSON_COMPACT, NULL);
+            tunnel_ip_dump_result res = {0};
+            ziti_tunnel_get_ip_stats(&res.stats);
             bool success = true;
-            if (dump.dump_path != NULL) {
+            if (CMD_CTX.dump_dir != NULL) {
+                char stamp[64];
                 char dump_file[MAXPATHLEN];
-                char* dump_path = realpath(dump.dump_path, NULL);
-                if (dump_path != NULL) {
-                    uv_timeval64_t now;
-                    uv_gettimeofday(&now);
-                    struct tm *tm = gmtime((time_t *) &now.tv_sec);
-                    snprintf(dump_file, sizeof(dump_file), "%s/%04d-%02d-%02dT%02d:%02d:%02d.%03dZ.ip_dump", dump_path,
-                             1900 + tm->tm_year, tm->tm_mon + 1, tm->tm_mday,
-                             tm->tm_hour, tm->tm_min, tm->tm_sec, now.tv_usec / 1000);
-                    dump_to_file((dumper) ip_dump, &stats, dump_file);
-                    free(dump_path);
+                uv_timeval64_t now;
+                uv_gettimeofday(&now);
+                time_t sec = (time_t) now.tv_sec;
+                struct tm *tm = gmtime(&sec);
+                // the time uses dashes because a colon cannot appear in a Windows filename
+                snprintf(stamp, sizeof(stamp), "%04d-%02d-%02dT%02d-%02d-%02d.%03dZ",
+                         1900 + tm->tm_year, tm->tm_mon + 1, tm->tm_mday,
+                         tm->tm_hour, tm->tm_min, tm->tm_sec, now.tv_usec / 1000);
+                if (dump_file_path(stamp, "ip_dump", dump_file, sizeof(dump_file)) &&
+                    dump_to_file((dumper) ip_dump, &res.stats, dump_file)) {
+                    model_list_append(&res.files, strdup(dump_file));
                 } else {
-                    ZITI_LOG(WARN, "Could not generate the ip dump file, because the path is not found");
                     success = false;
                 }
             }
             if (success) {
                 result.success = true;
                 result.code = IPC_SUCCESS;
+                result.data = tunnel_ip_dump_result_to_json(&res, MODEL_JSON_COMPACT, NULL);
+                ZITI_LOG(INFO, "ip dump finished");
             } else {
                 result.success = false;
                 result.code = IPC_ERROR;
-            }
-            if (!result.success) {
                 result.error = "ip dump failed";
                 ZITI_LOG(WARN, "%s", result.error);
-            } else {
-                ZITI_LOG(INFO, "ip dump finished");
             }
-            free_tunnel_ip_stats(&stats);
+            free_tunnel_ip_dump_result(&res);
             break;
         }
 
@@ -948,10 +1054,20 @@ struct ziti_instance_s *new_ziti_instance(const char *identifier) {
 
 int init_ziti_instance(struct ziti_instance_s *inst, const ziti_config *cfg, const ziti_options *opts) {
     FREE(inst->ztx);
+    // what is known of the identity came from the context that is gone
+    inst->auth_state = tnl_auth_state_Unknown;
+    inst->auth_needs = tnl_auth_needs_Unknown;
+    inst->mfa_enrolled = tnl_mfa_enrolled_Unknown;
+
     int rc = ziti_context_init(&inst->ztx, cfg);
     if (rc != ZITI_OK) {
         ZITI_LOG(ERROR, "ziti_context_init failed: %s", ziti_errorstr(rc));
         return rc;
+    }
+
+    FREE(inst->controller_url);
+    if (cfg->controller_url != NULL) {
+        inst->controller_url = strdup(cfg->controller_url);
     }
 
     if (CMD_CTX.enroll_key_cb) {
@@ -968,6 +1084,9 @@ int init_ziti_instance(struct ziti_instance_s *inst, const ziti_config *cfg, con
     rc = set_tnlr_options(inst);
     if (rc != ZITI_OK) {
         FREE(inst->ztx);
+    } else {
+        // a disabled context reports ZITI_DISABLED only once it runs: list it as disabled from the start
+        ziti_instance_set_enabled(inst, !opts->disabled);
     }
 
     return rc;
@@ -1031,6 +1150,9 @@ static void on_ziti_event(ziti_context ztx, const ziti_event_t *event) {
     if (instance->ztx != ztx) {
         ZITI_LOG(ERROR, "something bad had happened: incorrect context");
     }
+
+    // first, so that the state is current when the event reaches the embedder
+    ziti_instance_apply_event(instance, event);
 
     const ziti_identity *identity = ziti_get_identity(ztx);
     const char *ctx_name = identity ? identity->name : instance->identifier;
@@ -1295,6 +1417,7 @@ static void load_ziti_async(uv_loop_t *loop, struct ziti_instance_s *inst) {
     inst->load_cb = NULL;
 
     if (!result.success) {
+        free(inst->controller_url);
         free(inst);
     }
 }
@@ -1311,11 +1434,16 @@ static void on_submit_mfa(ziti_context ztx, int status, void *ctx) {
         result.code = IPC_SUCCESS;
     }
 
+    // what the identity is now is in place before anyone hears of the result: they may list the identity at once
+    struct ziti_instance_s *inst = ziti_app_ctx(ztx);
+    if (status == ZITI_OK) {
+        inst->mfa_enrolled = tnl_mfa_enrolled_enrolled;
+    }
+
     if (req->cmd_cb) {
         req->cmd_cb(&result, req->cmd_ctx);
     }
 
-    struct ziti_instance_s *inst = ziti_app_ctx(ztx);
     mfa_event *ev = calloc(1, sizeof(mfa_event));
     ev->operation = strdup(mfa_status_name(mfa_status_mfa_auth_status));
     ev->operation_type = mfa_status_mfa_auth_status;
@@ -1407,11 +1535,16 @@ static void on_verify_mfa(ziti_context ztx, int status, void *ctx) {
         result.success = true;
         result.code = IPC_SUCCESS;
     }
+    // what the identity is now is in place before anyone hears of the result: they may list the identity at once
+    struct ziti_instance_s *inst = ziti_app_ctx(ztx);
+    if (status == ZITI_OK) {
+        inst->mfa_enrolled = tnl_mfa_enrolled_enrolled;
+    }
+
     if (req->cmd_cb) {
         req->cmd_cb(&result, req->cmd_ctx);
     }
 
-    struct ziti_instance_s *inst = ziti_app_ctx(ztx);
     mfa_event *ev = calloc(1, sizeof(mfa_event));
     ev->operation = strdup(mfa_status_name(mfa_status_enrollment_verification));
     ev->operation_type = mfa_status_enrollment_verification;
@@ -1439,11 +1572,16 @@ static void on_remove_mfa(ziti_context ztx, int status, void *ctx) {
         result.success = true;
         result.code = IPC_SUCCESS;
     }
+    // what the identity is now is in place before anyone hears of the result: they may list the identity at once
+    struct ziti_instance_s *inst = ziti_app_ctx(ztx);
+    if (status == ZITI_OK) {
+        inst->mfa_enrolled = tnl_mfa_enrolled_not_enrolled;
+    }
+
     if (req->cmd_cb) {
         req->cmd_cb(&result, req->cmd_ctx);
     }
 
-    struct ziti_instance_s *inst = ziti_app_ctx(ztx);
     mfa_event *ev = calloc(1, sizeof(mfa_event));
     ev->operation = strdup(mfa_status_name(mfa_status_enrollment_remove));
     ev->operation_type = mfa_status_enrollment_remove;
@@ -1623,7 +1761,8 @@ IMPL_MODEL(tunnel_identity_info, TNL_IDENTITY_INFO)
 IMPL_MODEL(tunnel_identity_lst, TNL_IDENTITY_LIST)
 IMPL_MODEL(tunnel_on_off_identity, TNL_ON_OFF_IDENTITY)
 IMPL_MODEL(tunnel_ziti_dump, TNL_ZITI_DUMP)
-IMPL_MODEL(tunnel_ip_dump, TNL_IP_DUMP)
+IMPL_MODEL(tunnel_ziti_dump_result, TNL_ZITI_DUMP_RESULT)
+IMPL_MODEL(tunnel_ip_dump_result, TNL_IP_DUMP_RESULT)
 IMPL_MODEL(tunnel_identity_id, TNL_IDENTITY_ID)
 IMPL_MODEL(tunnel_mfa_enrol_res, TNL_MFA_ENROL_RES)
 IMPL_MODEL(tunnel_submit_mfa, TNL_SUBMIT_MFA)

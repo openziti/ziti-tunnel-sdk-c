@@ -84,7 +84,8 @@ XX(StatusChange, __VA_ARGS__)   \
 XX(AddIdentity, __VA_ARGS__)    \
 XX(Enroll, __VA_ARGS__)         \
 XX(ExternalAuth, __VA_ARGS__)   \
-XX(SetUpstreamDNS, __VA_ARGS__)
+XX(SetUpstreamDNS, __VA_ARGS__) \
+XX(SetInterceptOnly, __VA_ARGS__)
 
 DECLARE_ENUM(TunnelCommand, TUNNEL_COMMANDS)
 
@@ -110,21 +111,56 @@ XX(apiPageSize, model_number, none, ApiPageSize, __VA_ARGS__)
 XX(identifier, model_string, none, Identifier, __VA_ARGS__) \
 XX(onOff, model_bool, none, OnOff, __VA_ARGS__)
 
+// What the library has learned of an identity's authentication from the ziti events (see ziti_instance_state.c).
+// Zero is the <enum>_Unknown that DECLARE_ENUM reserves, which the JSON model writes as null: nothing has been seen yet.
+#define TNL_AUTH_STATE(XX, ...) \
+XX(partial, __VA_ARGS__) \
+XX(authenticated, __VA_ARGS__) \
+XX(disabled, __VA_ARGS__) \
+XX(failed, __VA_ARGS__)
+
+DECLARE_ENUM(tnl_auth_state, TNL_AUTH_STATE)
+
+// what a partial login waits for; none for every known state that is not partial
+#define TNL_AUTH_NEEDS(XX, ...) \
+XX(none, __VA_ARGS__) \
+XX(totp_enroll, __VA_ARGS__) \
+XX(totp_code, __VA_ARGS__) \
+XX(ext_jwt, __VA_ARGS__) \
+XX(key_pin, __VA_ARGS__)
+
+DECLARE_ENUM(tnl_auth_needs, TNL_AUTH_NEEDS)
+
+#define TNL_MFA_ENROLLED(XX, ...) \
+XX(enrolled, __VA_ARGS__) \
+XX(not_enrolled, __VA_ARGS__)
+
+DECLARE_ENUM(tnl_mfa_enrolled, TNL_MFA_ENROLLED)
+
 #define TNL_IDENTITY_INFO(XX, ...) \
 XX(name, model_string, none, Name, __VA_ARGS__) \
 XX(config, model_string, none, Config, __VA_ARGS__) \
 XX(network, model_string, none, Network, __VA_ARGS__) \
-XX(id, model_string, none, Id, __VA_ARGS__)
+XX(id, model_string, none, Id, __VA_ARGS__) \
+XX(authState, tnl_auth_state, none, AuthState, __VA_ARGS__) \
+XX(authNeeds, tnl_auth_needs, none, AuthNeeds, __VA_ARGS__) \
+XX(mfaEnrolled, tnl_mfa_enrolled, none, MfaEnrolled, __VA_ARGS__)
 
 #define TNL_IDENTITY_LIST(XX, ...) \
 XX(identities, tunnel_identity_info, array, Identities, __VA_ARGS__)
 
 #define TNL_ZITI_DUMP(XX, ...) \
-XX(identifier, model_string, none, Identifier, __VA_ARGS__) \
-XX(dump_path, model_string, none, DumpPath, __VA_ARGS__)
+XX(identifier, model_string, none, Identifier, __VA_ARGS__)
 
-#define TNL_IP_DUMP(XX, ...) \
-XX(dump_path, model_string, none, DumpPath, __VA_ARGS__)
+// on success the dump travels in the response. Files lists what the tunneler also wrote, into a directory it picks
+// (ziti_tunnel_set_dump_dir), never one the caller names
+#define TNL_ZITI_DUMP_RESULT(XX, ...) \
+XX(files, model_string, list, Files, __VA_ARGS__) \
+XX(dumps, json, none, Dumps, __VA_ARGS__)
+
+#define TNL_IP_DUMP_RESULT(XX, ...) \
+XX(files, model_string, list, Files, __VA_ARGS__) \
+XX(stats, tunnel_ip_stats, none, Stats, __VA_ARGS__)
 
 #define TNL_IDENTITY_ID(XX, ...) \
 XX(identifier, model_string, none, Identifier, __VA_ARGS__)
@@ -185,6 +221,9 @@ XX(command, TunnelCommand, none, Command, __VA_ARGS__)
 #define TUNNEL_SET_LOG_LEVEL(XX, ...) \
 XX(loglevel, model_string, none, Level, __VA_ARGS__)
 
+#define TUNNEL_SET_INTERCEPT_ONLY(XX, ...) \
+XX(intercept_only, model_bool, ptr, InterceptOnly, __VA_ARGS__)
+
 #define TUNNEL_TUN_IP_V4(XX, ...) \
 XX(tunIP, model_string, none, TunIPv4, __VA_ARGS__) \
 XX(prefixLength, model_number, none, TunPrefixLength, __VA_ARGS__) \
@@ -237,7 +276,8 @@ DECLARE_MODEL(tunnel_load_identity, TNL_LOAD_IDENTITY)
 DECLARE_MODEL(tunnel_identity_info, TNL_IDENTITY_INFO)
 DECLARE_MODEL(tunnel_identity_lst, TNL_IDENTITY_LIST)
 DECLARE_MODEL(tunnel_ziti_dump, TNL_ZITI_DUMP)
-DECLARE_MODEL(tunnel_ip_dump, TNL_IP_DUMP)
+DECLARE_MODEL(tunnel_ziti_dump_result, TNL_ZITI_DUMP_RESULT)
+DECLARE_MODEL(tunnel_ip_dump_result, TNL_IP_DUMP_RESULT)
 DECLARE_MODEL(tunnel_on_off_identity, TNL_ON_OFF_IDENTITY)
 DECLARE_MODEL(tunnel_identity_id, TNL_IDENTITY_ID)
 DECLARE_MODEL(tunnel_id_ext_auth, TNL_ID_EXT_AUTH)
@@ -251,6 +291,7 @@ DECLARE_MODEL(tunnel_get_mfa_codes, TNL_GET_MFA_CODES)
 DECLARE_MODEL(tunnel_identity_metrics, TNL_IDENTITY_METRICS)
 DECLARE_MODEL(tunnel_command_inline, TUNNEL_CMD_INLINE)
 DECLARE_MODEL(tunnel_set_log_level, TUNNEL_SET_LOG_LEVEL)
+DECLARE_MODEL(tunnel_set_intercept_only, TUNNEL_SET_INTERCEPT_ONLY)
 DECLARE_MODEL(tunnel_tun_ip_v4, TUNNEL_TUN_IP_V4)
 DECLARE_MODEL(tunnel_l2_options, TUNNEL_L2_OPTIONS)
 DECLARE_MODEL(tunnel_interface_config, TUNNEL_INTERFACE_CONFIG)
@@ -411,6 +452,7 @@ ssize_t ziti_sdk_c_write(const void *ziti_io_ctx, void *write_ctx, const void *d
 int ziti_sdk_c_close(void *io_ctx);
 int ziti_sdk_c_close_write(void *io_ctx);
 
+/** set as tunneler_sdk_options.ziti_host, so hosting goes through ziti_tunneler_host() and its intercept-only check */
 host_ctx_t *ziti_sdk_c_host(void *ziti_ctx, tunneler_context tnlr_ctx, const char *service_name, cfg_type_e cfgtype, const void *cfg);
 void ziti_hosted_serv_conn_close_cb(ziti_connection serv);
 
@@ -425,6 +467,17 @@ const ziti_tunnel_ctrl* ziti_tunnel_init_cmd(uv_loop_t *loop, tunneler_context, 
  *  Applied to every ziti_context created by the command processor.
  *  Pass NULL to use the SDK's default software key generation. */
 void ziti_tunnel_set_enroll_key_cb(ziti_enroll_key_cb cb, void *ctx);
+
+/** Turns intercept-only on or off. While on, no new hosting starts, whatever the identities' bind permissions and
+ *  host configs: turning it on stops the services already hosted (connections they already accepted run until they
+ *  end), and turning it off hosts the ones held back. May be called before ziti_tunnel_init_cmd(), which applies the
+ *  mode to its tunneler before any identity loads; after that, call it on the loop thread. */
+void ziti_tunnel_set_intercept_only(bool intercept_only);
+
+/** Directory that ZitiDump and IpDump also write into. A trailing separator is dropped. `instance`, when not NULL,
+ *  goes into every file name so tunnelers sharing the directory do not overwrite each other. While unset, nothing is
+ *  written and Files stays empty. */
+void ziti_tunnel_set_dump_dir(const char *dir, const char *instance);
 
 struct add_identity_request_s {
     char* identifier;
@@ -450,11 +503,23 @@ struct ziti_instance_s {
     command_cb load_cb;
     void *load_ctx;
 
+    // the controller from the identity's config. ziti_get_controller() has nothing to say until the context has
+    // initialized its controller, which a context that failed to set up TLS, or one that is disabled, never does
+    char *controller_url;
+
     ziti_context ztx;
     struct mfa_request_s *mfa_req;
     model_map intercepts;
     model_map hosts;
+
+    // what the library has learned of this identity from the ziti events; zero is Unknown (see ziti_instance_state.c)
+    tnl_auth_state auth_state;
+    tnl_auth_needs auth_needs;
+    tnl_mfa_enrolled mfa_enrolled;
     LIST_ENTRY(ziti_instance_s) _next;
+    // names of the services it may bind but doesn't host, because the tunneler is intercept-only. the values are a
+    // string literal: clear it with a NULL free function
+    model_map unhosted;
 };
 
 void ziti_set_refresh_interval(unsigned long seconds);
@@ -465,6 +530,15 @@ int init_ziti_instance(struct ziti_instance_s *inst, const ziti_config *cfg, con
 int set_tnlr_options(struct ziti_instance_s *inst);
 void set_ziti_instance(const char *identifier, struct ziti_instance_s *inst);
 void remove_ziti_instance(const char *identifier);
+
+/** update the instance's auth_state, auth_needs and mfa_enrolled from a ziti event; other events change nothing */
+void ziti_instance_apply_event(struct ziti_instance_s *inst, const ziti_event_t *event);
+/** take mfa_enrolled from the ziti context, which knows it once the identity data is loaded and the identity is authenticated; until then it changes nothing */
+void ziti_instance_sync_mfa_enrolled(struct ziti_instance_s *inst);
+/** what the sync does with what it read from the ziti context: `identity_loaded` is whether the context has identity data, `enrolled` what it says */
+void ziti_instance_apply_mfa_status(struct ziti_instance_s *inst, bool identity_loaded, bool enrolled);
+/** the identity was turned off or on, or was loaded disabled: off is `disabled`, on is Unknown again until the next event */
+void ziti_instance_set_enabled(struct ziti_instance_s *inst, bool enabled);
 
 #ifdef __cplusplus
 }
