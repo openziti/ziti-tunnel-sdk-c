@@ -185,6 +185,8 @@ jobs:
       - name: Upload RPM to Artifactory
         if: ${{ github.event_name == 'release' && startsWith(github.ref_name, 'v') && matrix.distro.name == 'redhat' }}
         shell: bash
+        env:
+          PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin  # rockylinux:9 image doesn't set PATH
         run: >
           set -o pipefail;
           set -o xtrace;
