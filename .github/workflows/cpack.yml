@@ -51,7 +51,12 @@ jobs:
     name: ${{ matrix.arch.rpm }} ${{ matrix.distro.name }} ${{ matrix.distro.version }}
     runs-on: ubuntu-22.04  # pin oldest available Docker host for ABI compatibility
     # build image name is from matrix values (name:version) unless override (container) is specified
-    container: ${{ matrix.distro.container || format('{0}:{1}', matrix.distro.name, matrix.distro.version) }}
+    container:
+      image: ${{ matrix.distro.container || format('{0}:{1}', matrix.distro.name, matrix.distro.version) }}
+      env:
+        # some images (e.g. rockylinux:9) don't set PATH. the runner rebuilds PATH for container steps from the
+        # container's env once a step adds to GITHUB_PATH (e.g. setup-jfrog-cli), ignoring step-level PATH.
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.set_matrix.outputs.matrix) }}
@@ -185,8 +190,6 @@ jobs:
       - name: Upload RPM to Artifactory
         if: ${{ github.event_name == 'release' && startsWith(github.ref_name, 'v') && matrix.distro.name == 'redhat' }}
         shell: bash
-        env:
-          PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin  # rockylinux:9 image doesn't set PATH
         run: >
           set -o pipefail;
           set -o xtrace;
