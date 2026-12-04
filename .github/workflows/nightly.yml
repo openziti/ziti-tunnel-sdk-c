@@ -26,12 +26,14 @@ jobs:
           - { label: main, cluster-size: "", auth: OIDC }
           - { label: main-ha, cluster-size: "3", auth: OIDC }
           - { label: main-legacy-auth, cluster-size: "", auth: Legacy }
+          - { label: latest-zet, cluster-size: "", auth: OIDC, zet-version: latest }
     uses: ./.github/workflows/integration-tests.yml
     with:
       ziti-ref: main
       label: ${{ matrix.topology.label }}
       cluster-size: ${{ matrix.topology.cluster-size }}
       auth: ${{ matrix.topology.auth }}
+      zetA-version: ${{ matrix.topology.zet-version }}
       slow-tests: true
     secrets: inherit
 

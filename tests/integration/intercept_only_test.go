@@ -34,6 +34,7 @@ import (
 // Requires root/CAP_NET_ADMIN — both ZETs open TUN devices.
 func TestInterceptOnly(t *testing.T) {
 	requireMultiTunnel(t)
+	state.zetHost.RequireMinimumVersion(t, "1.23", "the intercept-only mode")
 	t.Run("switchStopsAndResumesHosting", switchStopsAndResumesHosting)
 	t.Run("rejectsMalformedPayload", rejectsMalformedInterceptOnly)
 	t.Run("savedAcrossRestart", interceptOnlySavedAcrossRestart)

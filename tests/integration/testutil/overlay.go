@@ -249,7 +249,8 @@ func probeZitiVersion(zitiBin string) (int, int, error) {
 	if err != nil {
 		return 0, 0, fmt.Errorf("run %s --version: %w", zitiBin, err)
 	}
-	return parseVersion(strings.TrimSpace(string(version)))
+	major, minor, _, err := parseVersion(strings.TrimSpace(string(version)))
+	return major, minor, err
 }
 
 func (o *Overlay) ControllerHostPort() string {

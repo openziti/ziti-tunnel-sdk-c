@@ -91,9 +91,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.tests-repo || github.repository }}
-          # job_workflow_sha = the commit this workflow file was loaded from, so a
+          # job.workflow_sha = the commit this workflow file was loaded from, so a
           # cross-repo caller's @ref selects the workflow and the test sources together.
-          ref: ${{ inputs.tests-repo != '' && github.job_workflow_sha || '' }}
+          ref: ${{ inputs.tests-repo != '' && job.workflow_sha || '' }}
 
       - name: Set up Go
         uses: actions/setup-go@v7
