@@ -71,6 +71,7 @@ func TestTunnelerToTunnelerUDP(t *testing.T) {
 //
 // Requires root/CAP_NET_ADMIN — both ZETs open TUN devices.
 func TestTunnelerToTunnelerLongHostname(t *testing.T) {
+	state.zetClient.RequireMinimumVersion(t, "1.22", "#1458: app_data allocated dynamically, so a long intercept hostname is not truncated")
 	requireMultiTunnel(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
