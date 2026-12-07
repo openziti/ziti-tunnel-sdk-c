@@ -34,6 +34,7 @@ import (
 )
 
 func TestNrptRules(t *testing.T) {
+	state.zetClient.RequireMinimumVersion(t, "1.22.1", "NRPT scripts escape intercept hostnames and reject pipe discriminators that are not plain ASCII")
 	t.Run("interceptHostnameCannotInjectScript", interceptHostnameCannotInjectScript)
 	t.Run("serviceUpdateCannotInjectScript", serviceUpdateCannotInjectScript)
 	t.Run("pipeNameCannotInjectScript", pipeNameCannotInjectScript)

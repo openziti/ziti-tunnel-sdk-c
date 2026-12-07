@@ -26,6 +26,7 @@ import (
 )
 
 func TestDump(t *testing.T) {
+	state.zetClient.RequireMinimumVersion(t, "1.22.1", "ZitiDump and IpDump return the dump in the response")
 	t.Run("zitiDumpReturnsIdentityDump", zitiDumpReturnsIdentityDump)
 	t.Run("zitiDumpRejectsUnknownIdentifier", zitiDumpRejectsUnknownIdentifier)
 	t.Run("zitiDumpReturnsAllIdentities", zitiDumpReturnsAllIdentities)

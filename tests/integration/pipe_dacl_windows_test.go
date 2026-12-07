@@ -32,6 +32,7 @@ import (
 const pipeInstancesToCheck = 5
 
 func TestPipeDacl(t *testing.T) {
+	state.zetClient.RequireMinimumVersion(t, "1.22.1", "the IPC pipes allow only SYSTEM, Administrators, interactive logons and services")
 	t.Run("commandPipeHasRestrictedDacl", commandPipeHasRestrictedDacl)
 	t.Run("eventPipeHasRestrictedDacl", eventPipeHasRestrictedDacl)
 }

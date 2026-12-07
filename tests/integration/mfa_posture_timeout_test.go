@@ -35,6 +35,7 @@ const (
 )
 
 func TestMFAPostureCheckTimeout(t *testing.T) {
+	state.zetClient.RequireMinimumVersion(t, "1.22.1", "MfaNeeded set only once the MFA code times out")
 	t.Run("mfaNeededOnlyAfterCodeTimesOut", mfaNeededOnlyAfterCodeTimesOut)
 	t.Run("renewedCodeTimesOutToo", renewedCodeTimesOutToo)
 	t.Run("reauthPromptStaysUntilCode", reauthPromptStaysUntilCode)
