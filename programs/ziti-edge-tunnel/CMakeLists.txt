@@ -49,6 +49,8 @@ set(ZITI_INSTANCE_COMMON
         process_cmd.c
         ipc_cmd.c
         ipc_event.c
+        include/proxy-connector.h
+        proxy-connector.c
 )
 if (WIN32)
     set(ZITI_INSTANCE_OS
