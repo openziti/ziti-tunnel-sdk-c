@@ -16,6 +16,7 @@
 #include <ziti/ziti_log.h>
 #include <ziti/ziti_tunnel_cbs.h>
 
+#include "config-utils.h"
 #include "identity-utils.h"
 #include "instance-config.h"
 
@@ -541,6 +542,17 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
     };
     bool cmd_accepted = false;
     bool cmd_forces_save_file = true;
+
+    const char *proxy_override_source = get_proxy_override_source();
+    if (proxy_override_source != NULL && tnl_cmd->command == TunnelCommand_SetProxy) {
+        snprintf(dynamic_err, sizeof(dynamic_err), "the proxy is set with %s when ZET starts: %s cannot change it",
+                 proxy_override_source, TunnelCommands.name(tnl_cmd->command));
+        ZITI_LOG(WARN, "rejected %s: the proxy is set with %s", TunnelCommands.name(tnl_cmd->command), proxy_override_source);
+        result.error = dynamic_err;
+        cb(&result, ctx);
+        return true;
+    }
+
     switch (tnl_cmd->command) {
         case TunnelCommand_SetLogLevel: {
             cmd_accepted = true;
@@ -602,6 +614,65 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
             free_tunnel_set_intercept_only(&req);
             break;
         }
+        case TunnelCommand_SetProxy: {
+            cmd_accepted = true;
+            cmd_forces_save_file = false; // saved here, before the reply, so the reply can say the save failed
+            tunnel_set_proxy req = {0};
+            proxy_endpoint endpoint = {0};
+            if (tnl_cmd->data == NULL ||
+                parse_tunnel_set_proxy(&req, tnl_cmd->data, strlen(tnl_cmd->data)) < 0 ||
+                req.mode == proxy_mode_Unknown) {
+                result.error = "invalid command";
+            } else if (req.mode != proxy_mode_manual && req.url != NULL) {
+                snprintf(dynamic_err, sizeof(dynamic_err), "SetProxy with Mode %s takes no Url", proxy_modes.name(req.mode));
+                result.error = dynamic_err;
+            } else if (req.mode == proxy_mode_manual && (req.url == NULL || req.url[0] == '\0')) {
+                result.error = "SetProxy with Mode manual needs Url";
+            } else if (req.url != NULL &&
+                       parse_proxy_url(req.url, &endpoint, dynamic_err, sizeof(dynamic_err)) != 0) {
+                result.error = dynamic_err;
+            } else {
+                // Mode none removes the saved proxy
+                proxy_mode saved_mode = req.mode;
+                if (req.mode == proxy_mode_none) {
+                    saved_mode = proxy_mode_Unknown;
+                }
+                const char *old_url = get_saved_proxy_url();
+                bool saved_proxy_changed = saved_mode != get_saved_proxy_mode() ||
+                                           (req.url == NULL) != (old_url == NULL) ||
+                                           (req.url != NULL && strcmp(req.url, old_url) != 0);
+                set_saved_proxy(saved_mode, req.url);
+                if (saved_proxy_changed) {
+                    if (saved_mode == proxy_mode_Unknown) {
+                        connect_without_proxy();
+                    } else {
+                        connect_through_proxy(&endpoint);
+                    }
+                }
+                send_tunnel_status("status");
+                if (uses_config_dir && !save_tunnel_status_to_file()) {
+                    result.error = "proxy is set, but config.json could not be saved";
+                } else {
+                    const char *when = "was already set";
+                    if (saved_proxy_changed) {
+                        when = "applies now";
+                    }
+                    if (saved_mode == proxy_mode_manual) {
+                        ZITI_LOG(INFO, "SetProxy Mode manual %s:%s %s", endpoint.host, endpoint.port, when);
+                    } else {
+                        ZITI_LOG(INFO, "SetProxy Mode %s %s", proxy_modes.name(req.mode), when);
+                    }
+                    result.success = true;
+                    result.code = IPC_SUCCESS;
+                }
+            }
+            if (result.error != NULL) {
+                ZITI_LOG(WARN, "SetProxy failed: %s", result.error);
+            }
+            free_tunnel_set_proxy(&req);
+            break;
+        }
+
         case TunnelCommand_UpdateTunIpv4: {
             cmd_accepted = true;
             process_update_tun_ipv4_cmd(tnl_cmd->data, &result);

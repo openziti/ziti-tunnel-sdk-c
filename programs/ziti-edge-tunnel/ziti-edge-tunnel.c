@@ -29,6 +29,7 @@
 #include "instance-config.h"
 #include <service-utils.h>
 #include <config-utils.h>
+#include "proxy-connector.h"
 
 #ifdef HAVE_EXECINFO_H
 #include <execinfo.h>
@@ -126,6 +127,7 @@ struct cfg_instance_s {
 
 // temporary list to pass info between parse and run
 static LIST_HEAD(instance_list, cfg_instance_s) load_list;
+static tlsuv_connector_t *proxy_connector = NULL;
 
 static ziti_enroll_opts enroll_opts;
 static ziti_enroll_mode enroll_mode;
@@ -484,6 +486,15 @@ static void load_identities_complete(uv_work_t * wr, int status) {
         // should be the last line in this function as it calls the mutex/lock
         save_tunnel_status_to_file();
     }
+}
+
+void connect_through_proxy(const proxy_endpoint *endpoint) {
+    set_connector_proxy(proxy_connector, endpoint);
+}
+
+void connect_without_proxy(void) {
+    ZITI_LOG(INFO, "connecting to OpenZiti controller and edge routers with no proxy");
+    set_connector_no_proxy(proxy_connector);
 }
 
 static event rt_status_to_event(rt_status rts) {
@@ -1372,46 +1383,76 @@ static bool intercept_only_flag = false;
 
 #include "tlsuv/http.h"
 
+typedef struct {
+    const char *name;
+    const char *url;
+} environment_proxy_setting;
+
+// in the order tlsuv's global connector reads them; name and url are NULL when neither is set
+static environment_proxy_setting environment_proxy() {
+    environment_proxy_setting setting = {NULL, NULL};
+    const char *url = getenv("HTTP_PROXY");
+    if (url != NULL) {
+        setting.name = "HTTP_PROXY";
+        setting.url = url;
+        return setting;
+    }
+    url = getenv("http_proxy");
+    if (url != NULL) {
+        setting.name = "http_proxy";
+        setting.url = url;
+    }
+    return setting;
+}
+
 static int init_proxy_connector(const char *url) {
-    if (url == NULL) url = getenv("HTTP_PROXY");
-    if (url == NULL) url = getenv("http_proxy");
+    if (url == NULL) url = environment_proxy().url;
     if (url == NULL) {
         ZITI_LOG(DEBUG, "proxy_url not set");
         return 0;
     }
 
-    struct tlsuv_url_s proxy_url;
-    int r = tlsuv_parse_url(&proxy_url, url);
-    if (r != 0) {
-        ZITI_LOG(ERROR, "failed to parse '%s' as 'type://[username[:password]@]hostname:port'", url);
+    proxy_endpoint endpoint;
+    char proxy_err[256];
+    if (parse_proxy_url(url, &endpoint, proxy_err, sizeof(proxy_err)) != 0) {
+        ZITI_LOG(ERROR, "invalid proxy: %s", proxy_err);
         return -1;
     }
 
-    // assume http if no protocol was specified
-    if (proxy_url.scheme == NULL) {
-        proxy_url.scheme = "http";
-        proxy_url.scheme_len = strlen(proxy_url.scheme);
+    tlsuv_connector_t *proxy = tlsuv_new_proxy_connector(tlsuv_PROXY_HTTP, endpoint.host, endpoint.port);
+    if (endpoint.has_auth) {
+        proxy->set_auth(proxy, tlsuv_PROXY_BASIC, endpoint.user, endpoint.passwd);
     }
-
-    if (strncmp(proxy_url.scheme, "http", proxy_url.scheme_len) != 0) {
-        ZITI_LOG(ERROR, "proxy type '%.*s' is not supported. 'http' is currently the only supported type",
-                 (int)proxy_url.scheme_len, proxy_url.scheme);
-        return -1;
-    }
-
-    char host[128], port[6];
-    snprintf(host, sizeof(host), "%.*s", (int)proxy_url.hostname_len, proxy_url.hostname);
-    snprintf(port, sizeof(port), "%d", proxy_url.port);
-    tlsuv_connector_t *proxy = tlsuv_new_proxy_connector(tlsuv_PROXY_HTTP, host, port);
-    if (proxy_url.username) {
-        char user[128], passwd[128];
-        snprintf(user, sizeof(user), "%.*s", (int)proxy_url.username_len, proxy_url.username);
-        snprintf(passwd, sizeof(passwd), "%.*s", (int)proxy_url.password_len, proxy_url.password);
-        proxy->set_auth(proxy, tlsuv_PROXY_BASIC, user, passwd);
-    }
-    ZITI_LOG(INFO, "connecting to OpenZiti controller and edge routers through proxy '%s:%s'", host, port);
+    ZITI_LOG(INFO, "connecting to OpenZiti controller and edge routers through proxy '%s:%s'", endpoint.host, endpoint.port);
     tlsuv_set_global_connector(proxy);
 
+    return 0;
+}
+
+static int install_saved_proxy_connector() {
+    const char *url = get_saved_proxy_url();
+    proxy_endpoint endpoint;
+    if (url != NULL) {
+        char proxy_err[256];
+        if (parse_proxy_url(url, &endpoint, proxy_err, sizeof(proxy_err)) != 0) {
+            ZITI_LOG(ERROR, "invalid saved proxy: %s", proxy_err);
+            return -1;
+        }
+    }
+    // tlsuv hands out its direct connector only as the global connector
+    tlsuv_set_global_connector(NULL);
+    const tlsuv_connector_t *direct = tlsuv_global_connector();
+    proxy_connector = new_proxy_connector(direct);
+    tlsuv_set_global_connector(proxy_connector);
+    proxy_mode mode = get_saved_proxy_mode();
+    if (mode == proxy_mode_Unknown) {
+        set_connector_no_proxy(proxy_connector);
+    } else if (mode == proxy_mode_manual && url != NULL) {
+        set_connector_proxy(proxy_connector, &endpoint);
+    } else {
+        ZITI_LOG(ERROR, "invalid saved proxy with Mode %s: Mode manual needs a Url", proxy_modes.name(mode));
+        return -1;
+    }
     return 0;
 }
 
@@ -1911,7 +1952,25 @@ static void run(int argc, char *argv[]) {
     }
 #endif
 
-    if (init_proxy_connector(configured_proxy) != 0) {
+    const char *proxy_override_source = NULL;
+    const char *proxy_override_url = NULL;
+    if (configured_proxy != NULL) {
+        proxy_override_source = "-x";
+        proxy_override_url = configured_proxy;
+    } else {
+        environment_proxy_setting environment_setting = environment_proxy();
+        proxy_override_source = environment_setting.name;
+        proxy_override_url = environment_setting.url;
+    }
+    set_proxy_override(proxy_override_source, proxy_override_url);
+    if (proxy_override_source != NULL) {
+        if (get_saved_proxy_mode() != proxy_mode_Unknown) {
+            ZITI_LOG(WARN, "%s overrides the saved proxy", proxy_override_source);
+        }
+        if (init_proxy_connector(proxy_override_url) != 0) {
+            exit(1);
+        }
+    } else if (install_saved_proxy_connector() != 0) {
         exit(1);
     }
 
@@ -3039,6 +3098,39 @@ static int set_intercept_only_opts(int argc, char *argv[]) {
     return optind;
 }
 
+static int set_proxy_opts(int argc, char *argv[]) {
+    static struct option opts[] = {
+            {0, 0, 0, 0},
+    };
+    int c, option_index, errors = 0;
+    optind = 0;
+
+    while ((c = getopt_long(argc, argv, "", opts, &option_index)) != -1) {
+        fprintf(stderr, "Unknown option '%c'\n", c);
+        errors++;
+    }
+
+    tunnel_set_proxy set_proxy_options = {0};
+    if (optind >= argc) {
+        fprintf(stderr, "expected a proxy url or none\n");
+        errors++;
+    } else if (strcasecmp(argv[optind], "none") == 0) {
+        set_proxy_options.mode = proxy_mode_none;
+    } else {
+        set_proxy_options.mode = proxy_mode_manual;
+        set_proxy_options.url = argv[optind];
+    }
+
+    CHECK_COMMAND_ERRORS(errors);
+
+    cmd.command = TunnelCommand_SetProxy;
+
+    size_t json_len;
+    cmd.data = tunnel_set_proxy_to_json(&set_proxy_options, MODEL_JSON_COMPACT, &json_len);
+
+    return optind;
+}
+
 static int update_tun_ip_opts(int argc, char *argv[]) {
     static struct option opts[] = {
             {"tunip", required_argument, NULL, 't'},
@@ -3381,7 +3473,7 @@ static CommandLine run_cmd = make_command("run", "run Ziti tunnel (required supe
                                           "\t-i|--identity <identity>\trun with provided identity file (required)\n"
                                           "\t-I|--identity-dir <dir>\tload identities from provided directory\n"
                                           "\t-x|--proxy type://[username[:password]@]hostname_or_ip:port\tproxy to use when"
-                                          " connecting to OpenZiti controller and edge routers. 'http' is currently the only supported type.\n"
+                                          " connecting to OpenZiti controller and edge routers, takes precedence over HTTP_PROXY, and either one over the proxy saved by set_proxy, which set_proxy then refuses to change. 'http' is currently the only supported type.\n"
                                           "\t-2|--l2\tenable layer 2 services\n"
                                           "\t-O|--intercept-only\tintercept services, but host none for this run (not saved; overrides set_intercept_only)\n"
                                           PCAP_OPTS_DETAIL
@@ -3399,7 +3491,7 @@ static CommandLine run_host_cmd = make_command("run-host", "run Ziti tunnel to h
                                           "\t-i|--identity <identity>\trun with provided identity file (required)\n"
                                           "\t-I|--identity-dir <dir>\tload identities from provided directory\n"
                                           "\t-x|--proxy type://[username[:password]@]hostname_or_ip:port\tproxy to use when"
-                                          " connecting to OpenZiti controller and edge routers"
+                                          " connecting to OpenZiti controller and edge routers, takes precedence over HTTP_PROXY, and either one over the proxy saved by set_proxy, which set_proxy then refuses to change\n"
                                           "\t-v|--verbose N\tset log level, higher level -- more verbose (default 3)\n"
                                           "\t-r|--refresh N\tset service polling interval in seconds (default 10)\n"
                                           "\t-P|--pipe <name>\tIPC socket discriminator suffix for running multiple ziti-edge-tunnel instances side-by-side. "
@@ -3451,6 +3543,14 @@ static CommandLine set_intercept_only_cmd = make_command("set_intercept_only", "
                                                     "\toff\thost the services the identities may bind again. refused when run with -O\n"
                                                     "\tthe choice is saved across restarts\n",
                                                     set_intercept_only_opts, send_message_to_tunnel_fn);
+static CommandLine set_proxy_cmd = make_command("set_proxy",
+                                                "Save or remove the proxy used to reach the OpenZiti controller and edge routers,"
+                                                " applied now",
+                                                "<url> | none",
+                                                "\t<url>\ttype://[username:password@]hostname_or_ip:port, the proxy to save, used when run has no -x"
+                                                " and HTTP_PROXY is not set. a login in the url is saved too\n"
+                                                "\tnone\tremove the saved proxy\n",
+                                                set_proxy_opts, send_message_to_tunnel_fn);
 static CommandLine update_tun_ip_cmd = make_command("update_tun_ip", "Update tun ip of the tunneler", "[-t <tunip>] [-p <prefixlength>] [-d <AddDNS>]",
                                                     "\t-t|--tunip\ttun ipv4 of the tunneler\n"
                                                     "\t-p|--prefixlength\ttun ipv4 prefix length of the tunneler\n"
@@ -3502,6 +3602,7 @@ static CommandLine *main_cmds[] = {
         &add_id_cmd,
         &set_log_level_cmd,
         &set_intercept_only_cmd,
+        &set_proxy_cmd,
         &update_tun_ip_cmd,
         &update_l2_opts_cmd,
 #if _WIN32

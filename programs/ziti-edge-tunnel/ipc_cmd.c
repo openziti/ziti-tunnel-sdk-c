@@ -230,6 +230,11 @@ static void on_command_resp(const tunnel_result* result, void *ctx) {
 static void process_ipc_command(struct ipc_conn_s *s, json_object *json) {
     tunnel_command tnl_cmd = {0};
     if (tunnel_command_from_json(&tnl_cmd, json) >= 0) {
+        if (tnl_cmd.command == TunnelCommand_SetProxy) {
+            ZITI_LOG(DEBUG, "received cmd %s", TunnelCommands.name(tnl_cmd.command));
+        } else {
+            ZITI_LOG(DEBUG, "received cmd <%s>", json_object_to_json_string(json));
+        }
         s->cmds += 1;
         // process_tunnel_commands is used to update the log level and the tun ip information in the config file through IPC command.
         // So when the user restarts the tunnel, the new values will be taken.
@@ -267,8 +272,6 @@ static void on_cmd(uv_stream_t *s, ssize_t len, const uv_buf_t *b)
         close_ipc(ipc_client, uv_strerror((int)len));
         ZITI_LOG(DEBUG, "IPC client connection closed, count: %d", sizeof_ipc_clients_list());
     } else {
-        ZITI_LOG(DEBUG, "received cmd <%.*s>", (int) len, b->base);
-
         json_tokener *parser = s->data;
 
         size_t processed = 0;
@@ -281,9 +284,9 @@ static void on_cmd(uv_stream_t *s, ssize_t len, const uv_buf_t *b)
                 json_object_put(json);
                 json_tokener_reset(parser);
             } else if (json_tokener_get_error(parser) != json_tokener_continue) {
-                ZITI_LOG(ERROR, "failed to parse json command: %s, received[%.*s]",
-                         json_tokener_error_desc(json_tokener_get_error(parser)),
-                         (int) len, b->base);
+                // the bytes may hold a SetProxy password, so they are not logged
+                ZITI_LOG(ERROR, "failed to parse json command: %s",
+                         json_tokener_error_desc(json_tokener_get_error(parser)));
                 close_ipc(ipc_client, "failed to parse JSON");
                 break;
             }

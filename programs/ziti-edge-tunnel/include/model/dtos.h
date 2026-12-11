@@ -18,6 +18,7 @@
 #define ZITI_TUNNEL_SDK_C_DTOS_H
 
 #include "ziti/ziti.h"
+#include "ziti/ziti_tunnel_cbs.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -114,8 +115,13 @@ XX(TunName, model_string, none, TunName, __VA_ARGS__) \
 XX(L2Enabled, model_bool, none, L2Enabled, __VA_ARGS__) \
 XX(InterceptOnly, model_bool, none, InterceptOnly, __VA_ARGS__) \
 XX(PcapInterface, model_string, none, PcapInterface, __VA_ARGS__) \
+XX(Proxy, proxy_info, ptr, Proxy, __VA_ARGS__) \
 XX(TapInfo, tunnel_tap_info, none, TapInfo, __VA_ARGS__) \
 XX(ConfigDir, model_string, none, ConfigDir, __VA_ARGS__)
+
+#define PROXY_INFO(XX, ...) \
+XX(Mode, proxy_mode, none, Mode, __VA_ARGS__) \
+XX(Url, model_string, none, Url, __VA_ARGS__)
 
 #define IP_INFO(XX, ...) \
 XX(Ip, model_string, none, Ip, __VA_ARGS__) \
@@ -139,6 +145,7 @@ DECLARE_MODEL(tunnel_identity, TUNNEL_IDENTITY)
 DECLARE_MODEL(ip_info, IP_INFO)
 DECLARE_MODEL(service_version, SERVICE_VERSION)
 DECLARE_MODEL(tunnel_tap_info, TUNNEL_TAP_INFO)
+DECLARE_MODEL(proxy_info, PROXY_INFO)
 DECLARE_MODEL(tunnel_status, TUNNEL_STATUS)
 
 #ifdef __cplusplus

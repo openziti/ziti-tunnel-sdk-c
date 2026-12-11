@@ -480,6 +480,18 @@ func (c *CommandsClient) SendSetInterceptOnly(t *testing.T, data any) *ServiceRe
 	return resp
 }
 
+func (c *CommandsClient) SetProxy(t *testing.T, data SetProxyData) *ServiceResponse {
+	f := SetProxyFunction{
+		ServiceFunction: NewServiceFunction("SetProxy"),
+		Data:            data,
+	}
+	t.Logf("sending SetProxy")
+	resp, err := send[SetProxyFunction, ServiceResponse](&c.IPCClient, f)
+	require.NoError(t, err, "failed to send SetProxy\n%s", c.LogPath)
+	resp.t = t
+	return resp
+}
+
 func (c *CommandsClient) ZitiDump(t *testing.T, identifier string) *ZitiDumpResponse {
 	f := ZitiDumpFunction{
 		ServiceFunction: NewServiceFunction("ZitiDump"),

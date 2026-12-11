@@ -42,6 +42,11 @@ type SetLogLevelData struct {
 	Level string `json:"Level"`
 }
 
+type SetProxyData struct {
+	Mode string  `json:"Mode,omitempty"`
+	Url  *string `json:"Url,omitempty"`
+}
+
 type ZitiDumpData struct {
 	Identifier string `json:"Identifier,omitempty"`
 }
@@ -150,6 +155,13 @@ func NewSetLogLevelData(level string) SetLogLevelData {
 	}
 }
 
+func NewSetProxyData(proxyUrl string) SetProxyData {
+	return SetProxyData{
+		Mode: "manual",
+		Url:  &proxyUrl,
+	}
+}
+
 func NewZitiDumpData(identifier string) ZitiDumpData {
 	return ZitiDumpData{
 		Identifier: identifier,
@@ -198,6 +210,11 @@ type SetLogLevelFunction struct {
 type SetInterceptOnlyFunction struct {
 	ServiceFunction
 	Data any `json:"Data"`
+}
+
+type SetProxyFunction struct {
+	ServiceFunction
+	Data SetProxyData `json:"Data"`
 }
 
 type ZitiDumpFunction struct {
@@ -380,8 +397,14 @@ type TunnelStatus struct {
 	L2Enabled      bool           `json:"L2Enabled"`
 	InterceptOnly  bool           `json:"InterceptOnly"`
 	PcapInterface  string         `json:"PcapInterface"`
+	Proxy          *ProxyInfo     `json:"Proxy"`
 	TapInfo        TapInfo        `json:"TapInfo"`
 	ConfigDir      string         `json:"ConfigDir"`
+}
+
+type ProxyInfo struct {
+	Mode string `json:"Mode"`
+	Url  string `json:"Url"`
 }
 
 type MFAEnrollment struct {
