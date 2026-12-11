@@ -18,6 +18,7 @@
 #define ZITI_TUNNEL_SDK_C_INSTANCE_CONFIG_H
 
 #include <ziti/ziti_tunnel_cbs.h>
+#include "config-utils.h"
 
 typedef char * (*to_json_fn)(const void * msg, int flags, size_t *len);
 
@@ -32,6 +33,11 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
 void send_tunnel_command(const tunnel_command *tnl_cmd, void *ctx);
 void send_tunnel_command_inline(const tunnel_command *tnl_cmd, void *ctx);
 void send_events_message(const void *message, to_json_fn to_json_f, bool displayEvent);
+void send_tunnel_status(char* status);
+void connect_through_proxy(const proxy_endpoint *endpoint);
+void connect_without_proxy(void);
+void wait_for_system_proxy(void);
+void forget_user_proxy_sender(void);
 
 extern uv_loop_t *global_loop_ref;
 

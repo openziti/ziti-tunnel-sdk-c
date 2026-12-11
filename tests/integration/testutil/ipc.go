@@ -348,6 +348,19 @@ func (c *EventClient) WaitForRouterEventWithin(t *testing.T, action, fingerprint
 	return ev, true
 }
 
+// WaitForProxyEventWithin is WaitForProxyEvent bounded by within - see
+// waitForEventWithin and WaitForControllerEventWithin.
+func (c *EventClient) WaitForProxyEventWithin(t *testing.T, action string, within time.Duration) (ProxyEvent, bool) {
+	t.Helper()
+	raw, ok := c.waitForEventWithin(t, "proxy", action, "", within)
+	if !ok {
+		return ProxyEvent{}, false
+	}
+	var ev ProxyEvent
+	require.NoError(t, json.Unmarshal(raw, &ev), "parse ProxyEvent: %s", raw)
+	return ev, true
+}
+
 // WaitForMfa waits for an Op:"mfa" event matching action/fingerprint.
 func (c *EventClient) WaitForMfaEvent(t *testing.T, action, fingerprint string) MfaEvent {
 	raw := c.waitForEvent(t, "mfa", action, fingerprint)
@@ -402,6 +415,13 @@ func (c *EventClient) WaitForStatusEvent(t *testing.T) TunnelStatusEvent {
 	raw := c.waitForEvent(t, "status", "", "")
 	var ev TunnelStatusEvent
 	require.NoError(t, json.Unmarshal(raw, &ev), "parse TunnelStatusEvent: %s", raw)
+	return ev
+}
+
+func (c *EventClient) WaitForProxyEvent(t *testing.T, action string) ProxyEvent {
+	raw := c.waitForEvent(t, "proxy", action, "")
+	var ev ProxyEvent
+	require.NoError(t, json.Unmarshal(raw, &ev), "parse ProxyEvent: %s", raw)
 	return ev
 }
 
@@ -476,6 +496,30 @@ func (c *CommandsClient) SendSetInterceptOnly(t *testing.T, data any) *ServiceRe
 	t.Logf("sending SetInterceptOnly(%v)", data)
 	resp, err := send[SetInterceptOnlyFunction, ServiceResponse](&c.IPCClient, f)
 	require.NoError(t, err, "failed to send SetInterceptOnly\n%s", c.LogPath)
+	resp.t = t
+	return resp
+}
+
+func (c *CommandsClient) SetProxy(t *testing.T, data SetProxyData) *ServiceResponse {
+	f := SetProxyFunction{
+		ServiceFunction: NewServiceFunction("SetProxy"),
+		Data:            data,
+	}
+	t.Logf("sending SetProxy")
+	resp, err := send[SetProxyFunction, ServiceResponse](&c.IPCClient, f)
+	require.NoError(t, err, "failed to send SetProxy\n%s", c.LogPath)
+	resp.t = t
+	return resp
+}
+
+func (c *CommandsClient) SetUserProxy(t *testing.T, data SetUserProxyData) *ServiceResponse {
+	f := SetUserProxyFunction{
+		ServiceFunction: NewServiceFunction("SetUserProxy"),
+		Data:            data,
+	}
+	t.Logf("sending SetUserProxy")
+	resp, err := send[SetUserProxyFunction, ServiceResponse](&c.IPCClient, f)
+	require.NoError(t, err, "failed to send SetUserProxy\n%s", c.LogPath)
 	resp.t = t
 	return resp
 }

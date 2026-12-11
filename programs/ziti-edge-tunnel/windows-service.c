@@ -474,6 +474,9 @@ DWORD WINAPI LphandlerFunctionEx(
         case SERVICE_CONTROL_SESSIONCHANGE:
             if (dwEventType == WTS_SESSION_UNLOCK) {
                 endpoint_status_change(false, true);
+            } else if (dwEventType == WTS_SESSION_LOGOFF || dwEventType == WTS_CONSOLE_DISCONNECT) {
+                const WTSSESSION_NOTIFICATION *notification = lpEventData;
+                drop_user_proxy_of_session(notification->dwSessionId);
             }
             break;
 

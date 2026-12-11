@@ -18,6 +18,7 @@
 #include <ziti/ziti_log.h>
 #include <ziti/ziti.h>
 #include <tlsuv/keychain.h>
+#include <tlsuv/http.h>
 #include <time.h>
 #include <inttypes.h>
 #include "lwip/ip_addr.h"
@@ -47,6 +48,17 @@ static tunnel_status tnl_status = {0};
 // the intercept-only choice saved in config.json. tnl_status.InterceptOnly is the mode in effect, which -O and
 // run-host override without saving
 static bool saved_intercept_only = false;
+static proxy_info saved_proxy = {0};
+static proxy_state current_proxy_state = proxy_state_none;
+static char *user_proxy_url = NULL;
+// status's Proxy: borrows saved_proxy's fields, status_proxy_url and the three status bools below
+static proxy_info status_proxy = {0};
+static char *status_proxy_url = NULL;
+static bool status_waiting_for_system_proxy = false;
+static bool status_proxy_auth_required = false;
+static bool status_proxy_login_rejected = false;
+static const char *proxy_override_source = NULL;
+static char *proxy_override_url = NULL;
 extern char *config_dir;
 
 tunnel_identity *find_tunnel_identity(const char* identifier) {
@@ -600,9 +612,24 @@ bool load_tunnel_status(const char* config_data) {
             tnl_status.ServiceVersion = NULL;
         }
         tnl_status.InterceptOnly = false; // may be partly parsed too
+        free_proxy_info_ptr(tnl_status.Proxy);
+        tnl_status.Proxy = NULL;
         return false;
     }
     saved_intercept_only = tnl_status.InterceptOnly;
+    free_proxy_info(&saved_proxy);
+    saved_proxy = (proxy_info){0};
+    if (tnl_status.Proxy != NULL) {
+        saved_proxy = *tnl_status.Proxy;
+        free(saved_proxy.WaitingForSystemProxy);
+        saved_proxy.WaitingForSystemProxy = NULL;
+        free(saved_proxy.ProxyAuthRequired);
+        saved_proxy.ProxyAuthRequired = NULL;
+        free(saved_proxy.ProxyLoginRejected);
+        saved_proxy.ProxyLoginRejected = NULL;
+        free(tnl_status.Proxy);
+        tnl_status.Proxy = NULL;
+    }
     initialize_tunnel_status();
     set_identifier_from_identities();
     return true;
@@ -621,6 +648,7 @@ tunnel_status *get_tunnel_status() {
 
     if (tnl_status.Identities) free(tnl_status.Identities);
     tnl_status.Identities = get_tunnel_identities();
+    tnl_status.Proxy = get_proxy_status();
 
     if (tnl_status.Identities != NULL) {
         for (int id_idx = 0; tnl_status.Identities[id_idx] != 0; id_idx++) {
@@ -673,6 +701,9 @@ char *get_tunnel_config(size_t *json_len) {
     tnl_config.L2Enabled = tnl_sts->L2Enabled;
     tnl_config.InterceptOnly = saved_intercept_only;
     tnl_config.PcapInterface = tnl_sts->PcapInterface;
+    if (saved_proxy.Mode != proxy_mode_Unknown) {
+        tnl_config.Proxy = &saved_proxy;
+    }
 
     char* tunnel_config_json = tunnel_status_to_json(&tnl_config, 0, json_len);
 
@@ -688,6 +719,7 @@ char *get_tunnel_config(size_t *json_len) {
     tnl_config.ServiceVersion = NULL;
     tnl_config.TunIpv4 = NULL;
     tnl_config.PcapInterface = NULL;
+    tnl_config.Proxy = NULL;
     free_tunnel_status(&tnl_config);
 
     return tunnel_config_json;
@@ -1006,6 +1038,115 @@ bool get_saved_intercept_only() {
     return saved_intercept_only;
 }
 
+void set_saved_proxy(proxy_mode mode, const char *url) {
+    free_proxy_info(&saved_proxy);
+    saved_proxy = (proxy_info){0};
+    saved_proxy.Mode = mode;
+    if (url != NULL && url[0] != '\0') {
+        saved_proxy.Url = strdup(url);
+    }
+}
+
+proxy_mode get_saved_proxy_mode() {
+    return saved_proxy.Mode;
+}
+
+const char *get_saved_proxy_url() {
+    return saved_proxy.Url;
+}
+
+void set_user_proxy_url(const char *url) {
+    free(user_proxy_url);
+    user_proxy_url = NULL;
+    if (url != NULL) {
+        user_proxy_url = strdup(url);
+    }
+}
+
+void set_proxy_state(proxy_state state) {
+    current_proxy_state = state;
+}
+
+proxy_state get_proxy_state() {
+    return current_proxy_state;
+}
+
+bool waits_for_user_proxy() {
+    return current_proxy_state == proxy_state_waiting_for_system_proxy ||
+           current_proxy_state == proxy_state_auth_required ||
+           current_proxy_state == proxy_state_login_rejected;
+}
+
+// status goes to every IPC client, so it shows the Url with its password masked
+static char *url_with_masked_password(const char *url) {
+    struct tlsuv_url_s parsed;
+    if (tlsuv_parse_url(&parsed, url) != 0) {
+        ZITI_LOG(WARN, "status shows no proxy Url: tlsuv could not parse the proxy url");
+        return NULL;
+    }
+    if (parsed.password_len == 0) {
+        return strdup(url);
+    }
+    size_t head_len = parsed.password - url;
+    const char *tail = parsed.password + parsed.password_len;
+    size_t size = head_len + strlen("****") + strlen(tail) + 1;
+    char *masked = malloc(size);
+    snprintf(masked, size, "%.*s****%s", (int)head_len, url, tail);
+    return masked;
+}
+
+proxy_info *get_proxy_status() {
+    if (saved_proxy.Mode == proxy_mode_Unknown) {
+        return NULL;
+    }
+    status_proxy = saved_proxy;
+    const char *url = saved_proxy.Url;
+    if (proxy_override_url != NULL) {
+        url = proxy_override_url;
+    } else if (current_proxy_state == proxy_state_connected_without_proxy) {
+        url = NULL;
+    } else if (saved_proxy.Mode == proxy_mode_system && user_proxy_url != NULL) {
+        // a user's own login in SetUserProxy leaves a Manual proxy's saved Url in status
+        url = user_proxy_url;
+    }
+    free(status_proxy_url);
+    status_proxy_url = NULL;
+    if (url != NULL) {
+        status_proxy_url = url_with_masked_password(url);
+    }
+    status_proxy.Url = status_proxy_url;
+    status_waiting_for_system_proxy = current_proxy_state == proxy_state_waiting_for_system_proxy;
+    status_proxy.WaitingForSystemProxy = &status_waiting_for_system_proxy;
+    status_proxy_login_rejected = current_proxy_state == proxy_state_login_rejected;
+    status_proxy.ProxyLoginRejected = &status_proxy_login_rejected;
+    status_proxy_auth_required = current_proxy_state == proxy_state_auth_required || status_proxy_login_rejected;
+    status_proxy.ProxyAuthRequired = &status_proxy_auth_required;
+    return &status_proxy;
+}
+
+void set_proxy_override(const char *source, const char *url) {
+    proxy_override_source = source;
+    free(proxy_override_url);
+    proxy_override_url = NULL;
+    if (url != NULL) {
+        proxy_override_url = strdup(url);
+    }
+}
+
+const char *get_proxy_override_source() {
+    return proxy_override_source;
+}
+
+void mark_active_identities_not_loaded() {
+    const char *identifier;
+    tunnel_identity *tnl_id;
+    MODEL_MAP_FOREACH(identifier, tnl_id, &tnl_identity_map) {
+        if (tnl_id->Active) {
+            tnl_id->Loaded = false;
+        }
+    }
+}
+
 #ifdef ENABLE_PCAP
 void set_pcap_ifname(const char* pcap_ifname) {
     if (tnl_status.PcapInterface != NULL) {
@@ -1053,6 +1194,7 @@ IMPL_MODEL(tunnel_port_range, TUNNEL_PORT_RANGE)
 IMPL_MODEL(tunnel_posture_check, TUNNEL_POSTURE_CHECK)
 IMPL_MODEL(tunnel_service_permissions, TUNNEL_SERVICE_PERMISSIONS)
 IMPL_MODEL(tunnel_service, TUNNEL_SERVICE)
+IMPL_MODEL(proxy_info, PROXY_INFO)
 IMPL_MODEL(tunnel_status, TUNNEL_STATUS)
 IMPL_MODEL(ip_info, IP_INFO)
 IMPL_MODEL(service_version, SERVICE_VERSION)
