@@ -47,6 +47,12 @@ type SetProxyData struct {
 	Url  *string `json:"Url,omitempty"`
 }
 
+type SetUserProxyData struct {
+	Url      string `json:"Url,omitempty"`
+	Username string `json:"Username,omitempty"`
+	Password string `json:"Password,omitempty"`
+}
+
 type ZitiDumpData struct {
 	Identifier string `json:"Identifier,omitempty"`
 }
@@ -217,6 +223,11 @@ type SetProxyFunction struct {
 	Data SetProxyData `json:"Data"`
 }
 
+type SetUserProxyFunction struct {
+	ServiceFunction
+	Data SetUserProxyData `json:"Data"`
+}
+
 type ZitiDumpFunction struct {
 	ServiceFunction
 	Data ZitiDumpData `json:"Data"`
@@ -374,6 +385,7 @@ type Identity struct {
 	Identifier       string    `json:"Identifier"`
 	FingerPrint      string    `json:"FingerPrint"`
 	Active           bool      `json:"Active"`
+	Loaded           bool      `json:"Loaded"`
 	NeedsExtAuth     bool      `json:"NeedsExtAuth"`
 	ExtAuthProviders []string  `json:"ExtAuthProviders"`
 	MfaEnabled       bool      `json:"MfaEnabled"`
@@ -403,8 +415,11 @@ type TunnelStatus struct {
 }
 
 type ProxyInfo struct {
-	Mode string `json:"Mode"`
-	Url  string `json:"Url"`
+	Mode                  string `json:"Mode"`
+	Url                   string `json:"Url"`
+	WaitingForSystemProxy bool   `json:"WaitingForSystemProxy"`
+	ProxyAuthRequired     bool   `json:"ProxyAuthRequired"`
+	ProxyLoginRejected    bool   `json:"ProxyLoginRejected"`
 }
 
 type MFAEnrollment struct {
@@ -436,6 +451,7 @@ type ExtAuth struct {
 //       MfaEvent         { Successful, Error, ProvisioningUrl, RecoveryCodes }
 //       BulkServiceEvent { AddedServices, RemovedServices }
 //     TunnelStatusEvent : StatusEvent { Status }
+//       ProxyEvent       { Error }
 // ---------------------------------------------------------------------------
 
 // StatusEvent is the base shape for daemon events.
@@ -478,6 +494,13 @@ type MfaEvent struct {
 type TunnelStatusEvent struct {
 	StatusEvent
 	Status TunnelStatus `json:"Status"`
+}
+
+// ProxyEvent is Op:"proxy" with Action waiting_for_system_proxy, proxy_auth_required, connected, or login_rejected,
+// which carries Error.
+type ProxyEvent struct {
+	ActionEvent
+	Error string `json:"Error"`
 }
 
 type Service struct {

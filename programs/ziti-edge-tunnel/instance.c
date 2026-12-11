@@ -49,9 +49,14 @@ static tunnel_status tnl_status = {0};
 // run-host override without saving
 static bool saved_intercept_only = false;
 static proxy_info saved_proxy = {0};
-// status's Proxy: borrows saved_proxy's Mode and status_proxy_url
+static proxy_state current_proxy_state = proxy_state_none;
+static char *user_proxy_url = NULL;
+// status's Proxy: borrows saved_proxy's fields, status_proxy_url and the three status bools below
 static proxy_info status_proxy = {0};
 static char *status_proxy_url = NULL;
+static bool status_waiting_for_system_proxy = false;
+static bool status_proxy_auth_required = false;
+static bool status_proxy_login_rejected = false;
 static const char *proxy_override_source = NULL;
 static char *proxy_override_url = NULL;
 extern char *config_dir;
@@ -616,6 +621,12 @@ bool load_tunnel_status(const char* config_data) {
     saved_proxy = (proxy_info){0};
     if (tnl_status.Proxy != NULL) {
         saved_proxy = *tnl_status.Proxy;
+        free(saved_proxy.WaitingForSystemProxy);
+        saved_proxy.WaitingForSystemProxy = NULL;
+        free(saved_proxy.ProxyAuthRequired);
+        saved_proxy.ProxyAuthRequired = NULL;
+        free(saved_proxy.ProxyLoginRejected);
+        saved_proxy.ProxyLoginRejected = NULL;
         free(tnl_status.Proxy);
         tnl_status.Proxy = NULL;
     }
@@ -1044,6 +1055,28 @@ const char *get_saved_proxy_url() {
     return saved_proxy.Url;
 }
 
+void set_user_proxy_url(const char *url) {
+    free(user_proxy_url);
+    user_proxy_url = NULL;
+    if (url != NULL) {
+        user_proxy_url = strdup(url);
+    }
+}
+
+void set_proxy_state(proxy_state state) {
+    current_proxy_state = state;
+}
+
+proxy_state get_proxy_state() {
+    return current_proxy_state;
+}
+
+bool waits_for_user_proxy() {
+    return current_proxy_state == proxy_state_waiting_for_system_proxy ||
+           current_proxy_state == proxy_state_auth_required ||
+           current_proxy_state == proxy_state_login_rejected;
+}
+
 // status goes to every IPC client, so it shows the Url with its password masked
 static char *url_with_masked_password(const char *url) {
     struct tlsuv_url_s parsed;
@@ -1070,6 +1103,11 @@ proxy_info *get_proxy_status() {
     const char *url = saved_proxy.Url;
     if (proxy_override_url != NULL) {
         url = proxy_override_url;
+    } else if (current_proxy_state == proxy_state_connected_without_proxy) {
+        url = NULL;
+    } else if (saved_proxy.Mode == proxy_mode_system && user_proxy_url != NULL) {
+        // a user's own login in SetUserProxy leaves a Manual proxy's saved Url in status
+        url = user_proxy_url;
     }
     free(status_proxy_url);
     status_proxy_url = NULL;
@@ -1077,6 +1115,12 @@ proxy_info *get_proxy_status() {
         status_proxy_url = url_with_masked_password(url);
     }
     status_proxy.Url = status_proxy_url;
+    status_waiting_for_system_proxy = current_proxy_state == proxy_state_waiting_for_system_proxy;
+    status_proxy.WaitingForSystemProxy = &status_waiting_for_system_proxy;
+    status_proxy_login_rejected = current_proxy_state == proxy_state_login_rejected;
+    status_proxy.ProxyLoginRejected = &status_proxy_login_rejected;
+    status_proxy_auth_required = current_proxy_state == proxy_state_auth_required || status_proxy_login_rejected;
+    status_proxy.ProxyAuthRequired = &status_proxy_auth_required;
     return &status_proxy;
 }
 
@@ -1091,6 +1135,16 @@ void set_proxy_override(const char *source, const char *url) {
 
 const char *get_proxy_override_source() {
     return proxy_override_source;
+}
+
+void mark_active_identities_not_loaded() {
+    const char *identifier;
+    tunnel_identity *tnl_id;
+    MODEL_MAP_FOREACH(identifier, tnl_id, &tnl_identity_map) {
+        if (tnl_id->Active) {
+            tnl_id->Loaded = false;
+        }
+    }
 }
 
 #ifdef ENABLE_PCAP

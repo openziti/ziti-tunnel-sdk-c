@@ -532,6 +532,44 @@ static void process_update_l2_options_cmd(const char *cmd_json, tunnel_result *r
     free_tunnel_l2_options(&l2_opts);
 }
 
+// the refusal returned may point into err
+static const char *parse_user_proxy(const tunnel_set_user_proxy *req, proxy_endpoint *endpoint, char *err,
+                                    size_t err_len) {
+    bool has_login = req->username != NULL;
+    const char *refused = NULL;
+    if (req->url == NULL) {
+        refused = "SetUserProxy takes Username and Password only with Url";
+    } else if (req->password != NULL && !has_login) {
+        refused = "SetUserProxy takes Password only with Username";
+    }
+    if (refused != NULL) {
+        return refused;
+    }
+
+    if (parse_proxy_url(req->url, endpoint, err, err_len) != 0) {
+        return err;
+    }
+    if (endpoint->has_auth) {
+        return "SetUserProxy takes the login in Username and Password, not in Url";
+    }
+    if (has_login) {
+        endpoint->has_auth = true;
+        size_t user_len = snprintf(endpoint->user, sizeof(endpoint->user), "%s", req->username);
+        // a proxy that takes a username alone gets Basic "username:", the empty password
+        const char *password = "";
+        if (req->password != NULL) {
+            password = req->password;
+        }
+        size_t passwd_len = snprintf(endpoint->passwd, sizeof(endpoint->passwd), "%s", password);
+        if (user_len >= sizeof(endpoint->user) || passwd_len >= sizeof(endpoint->passwd)) {
+            snprintf(err, err_len, "SetUserProxy Username and Password must each be shorter than %zu characters",
+                     sizeof(endpoint->user));
+            return err;
+        }
+    }
+    return NULL;
+}
+
 bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void *ctx) {
     char dynamic_err[1024];
     tunnel_result result = {
@@ -544,11 +582,20 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
     bool cmd_forces_save_file = true;
 
     const char *proxy_override_source = get_proxy_override_source();
-    if (proxy_override_source != NULL && tnl_cmd->command == TunnelCommand_SetProxy) {
+    if (proxy_override_source != NULL &&
+        (tnl_cmd->command == TunnelCommand_SetProxy || tnl_cmd->command == TunnelCommand_SetUserProxy)) {
         snprintf(dynamic_err, sizeof(dynamic_err), "the proxy is set with %s when ZET starts: %s cannot change it",
                  proxy_override_source, TunnelCommands.name(tnl_cmd->command));
         ZITI_LOG(WARN, "rejected %s: the proxy is set with %s", TunnelCommands.name(tnl_cmd->command), proxy_override_source);
         result.error = dynamic_err;
+        cb(&result, ctx);
+        return true;
+    }
+
+    if ((tnl_cmd->command == TunnelCommand_IdentityOnOff || tnl_cmd->command == TunnelCommand_AddIdentity) &&
+        waits_for_user_proxy()) {
+        ZITI_LOG(WARN, "rejected %s: waiting for SetUserProxy", TunnelCommands.name(tnl_cmd->command));
+        result.error = "waiting for the signed-in user's proxy: send it with SetUserProxy first";
         cb(&result, ctx);
         return true;
     }
@@ -642,11 +689,15 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
                                            (req.url == NULL) != (old_url == NULL) ||
                                            (req.url != NULL && strcmp(req.url, old_url) != 0);
                 set_saved_proxy(saved_mode, req.url);
-                if (saved_proxy_changed) {
+                // the user who sent the replaced proxy no longer owns the proxy in use, so their sign-out must not drop it
+                if (saved_proxy_changed || waits_for_user_proxy()) {
+                    forget_user_proxy_sender();
                     if (saved_mode == proxy_mode_Unknown) {
                         connect_without_proxy();
-                    } else {
+                    } else if (saved_mode == proxy_mode_manual) {
                         connect_through_proxy(&endpoint);
+                    } else {
+                        wait_for_system_proxy();
                     }
                 }
                 send_tunnel_status("status");
@@ -670,6 +721,42 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
                 ZITI_LOG(WARN, "SetProxy failed: %s", result.error);
             }
             free_tunnel_set_proxy(&req);
+            break;
+        }
+
+        case TunnelCommand_SetUserProxy: {
+            cmd_accepted = true;
+            cmd_forces_save_file = false;
+            tunnel_set_user_proxy req = {0};
+            proxy_endpoint endpoint = {0};
+            const char *refused;
+            if (get_saved_proxy_mode() == proxy_mode_Unknown) {
+                result.error = "SetUserProxy is not needed: the saved proxy setup takes no proxy or login from the user";
+            } else if (tnl_cmd->data == NULL ||
+                       parse_tunnel_set_user_proxy(&req, tnl_cmd->data, strlen(tnl_cmd->data)) < 0) {
+                result.error = "invalid command";
+            } else if (req.url == NULL && req.username == NULL && req.password == NULL) {
+                if (get_saved_proxy_mode() == proxy_mode_manual) {
+                    result.error = "SetUserProxy with no Url is for Mode system: Mode manual connects only through the saved proxy";
+                } else {
+                    connect_without_proxy();
+                    result.success = true;
+                    result.code = IPC_SUCCESS;
+                }
+            } else if ((refused = parse_user_proxy(&req, &endpoint, dynamic_err, sizeof(dynamic_err))) != NULL) {
+                result.error = (char *) refused;
+            } else {
+                set_user_proxy_url(req.url);
+                connect_through_proxy(&endpoint);
+                result.success = true;
+                result.code = IPC_SUCCESS;
+            }
+            if (result.success) {
+                send_tunnel_status("status");
+            } else {
+                ZITI_LOG(WARN, "SetUserProxy failed: %s", result.error);
+            }
+            free_tunnel_set_user_proxy(&req);
             break;
         }
 

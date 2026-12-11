@@ -127,7 +127,11 @@ struct cfg_instance_s {
 
 // temporary list to pass info between parse and run
 static LIST_HEAD(instance_list, cfg_instance_s) load_list;
+// load_list is complete once this is set, until then the loader thread is still filling it
+static bool identities_listed = false;
 static tlsuv_connector_t *proxy_connector = NULL;
+// set while the active identities' contexts are off because the user who sent the proxy signed out or switched
+static bool contexts_off_for_user_proxy = false;
 
 static ziti_enroll_opts enroll_opts;
 static ziti_enroll_mode enroll_mode;
@@ -466,7 +470,7 @@ static void load_id_cb(const tunnel_result *res, void *ctx) {
     }
 }
 
-static void load_identities_complete(uv_work_t * wr, int status) {
+static void load_listed_identities() {
     while(!LIST_EMPTY(&load_list)) {
         struct cfg_instance_s *inst = LIST_FIRST(&load_list);
         LIST_REMOVE(inst, _next);
@@ -478,6 +482,15 @@ static void load_identities_complete(uv_work_t * wr, int status) {
             CMD_CTRL->load_identity(NULL, inst->cfg, !id->Active, get_api_page_size(), load_id_cb, inst);
         }
     }
+}
+
+static void load_identities_complete(uv_work_t * wr, int status) {
+    identities_listed = true;
+    if (!waits_for_user_proxy()) {
+        load_listed_identities();
+    } else {
+        ZITI_LOG(INFO, "identities wait for SetUserProxy");
+    }
 
     // start even with no identities: ones added later need it too (metrics, MFA timeouts)
     start_metrics_timer(wr->loop);
@@ -488,13 +501,136 @@ static void load_identities_complete(uv_work_t * wr, int status) {
     }
 }
 
-void connect_through_proxy(const proxy_endpoint *endpoint) {
-    set_connector_proxy(proxy_connector, endpoint);
+static void send_proxy_event(event action, const char *error) {
+    proxy_event event = {
+            .Op = "proxy",
+            .Action = (char *) event_name(action),
+            .Error = (char *) error,
+    };
+    send_events_message(&event, (to_json_fn) proxy_event_to_json, true);
 }
 
+static void on_user_proxy_context_switched(const tunnel_result *result, void *ctx) {
+    const char *identifier = ctx;
+    if (!result->success) {
+        ZITI_LOG(ERROR, "identity[%s]: turning its context on or off for the user's proxy failed: %s",
+                 identifier, result->error);
+    }
+}
+
+// unlike an IdentityOnOff from a client, leaves Active and the saved config alone
+static void set_active_contexts_enabled(bool enabled) {
+    tunnel_identity_array identities = get_tunnel_identities();
+    for (int idx = 0; identities[idx] != NULL; idx++) {
+        const tunnel_identity *id = identities[idx];
+        if (!id->Active) {
+            continue;
+        }
+        if (CMD_CTRL->get_ziti(id->Identifier) == NULL) {
+            ZITI_LOG(DEBUG, "identity[%s] has no loaded context to turn on or off for the user's proxy", id->Identifier);
+            continue;
+        }
+        tunnel_on_off_identity on_off = {
+                .identifier = (char *) id->Identifier,
+                .onOff = enabled,
+        };
+        tunnel_command on_off_cmd = {
+                .command = TunnelCommand_IdentityOnOff,
+                .data = tunnel_on_off_identity_to_json(&on_off, MODEL_JSON_COMPACT, NULL),
+        };
+        CMD_CTRL->process(&on_off_cmd, on_user_proxy_context_switched, (void *) id->Identifier);
+        free(on_off_cmd.data);
+    }
+    free(identities);
+}
+
+static void resume_identities_waiting_for_user_proxy(void) {
+    if (identities_listed) {
+        load_listed_identities();
+    }
+    if (contexts_off_for_user_proxy) {
+        contexts_off_for_user_proxy = false;
+        set_active_contexts_enabled(true);
+    }
+}
+
+void connect_through_proxy(const proxy_endpoint *endpoint) {
+    set_connector_proxy(proxy_connector, endpoint);
+    if (get_proxy_state() == proxy_state_connected_without_proxy) {
+        set_proxy_state(proxy_state_connected);
+    }
+    if (!waits_for_user_proxy()) {
+        return;
+    }
+    set_proxy_state(proxy_state_connecting);
+    resume_identities_waiting_for_user_proxy();
+}
+
+// with no proxy to accept a login, it is connected at once
 void connect_without_proxy(void) {
+    bool waited = waits_for_user_proxy();
     ZITI_LOG(INFO, "connecting to OpenZiti controller and edge routers with no proxy");
     set_connector_no_proxy(proxy_connector);
+    set_user_proxy_url(NULL);
+    if (get_proxy_state() != proxy_state_connected && get_proxy_state() != proxy_state_connected_without_proxy) {
+        send_proxy_event(event_connected, NULL);
+    }
+    set_proxy_state(proxy_state_connected_without_proxy);
+    if (waited) {
+        resume_identities_waiting_for_user_proxy();
+    }
+}
+
+// the next SetUserProxy turns the contexts back on, in connect_through_proxy
+static void disable_identities_until_user_proxy(void) {
+    block_connector_until_proxy(proxy_connector);
+    set_user_proxy_url(NULL);
+    mark_active_identities_not_loaded();
+    if (!contexts_off_for_user_proxy) {
+        ZITI_LOG(INFO, "disabling identities until SetUserProxy");
+        set_active_contexts_enabled(false);
+        contexts_off_for_user_proxy = true;
+    }
+}
+
+// set only on Windows, where signing out drops the proxy login the user sent
+static bool has_user_proxy_sender = false;
+static uint32_t user_proxy_sender_session_id = 0;
+
+void forget_user_proxy_sender(void) {
+    has_user_proxy_sender = false;
+}
+
+void wait_for_system_proxy(void) {
+    set_proxy_state(proxy_state_waiting_for_system_proxy);
+    disable_identities_until_user_proxy();
+    send_proxy_event(event_waiting_for_system_proxy, NULL);
+}
+
+static void wait_for_proxy_login(void) {
+    set_proxy_state(proxy_state_auth_required);
+    disable_identities_until_user_proxy();
+    send_proxy_event(event_proxy_auth_required, NULL);
+}
+
+static void drop_rejected_proxy(const proxy_endpoint *proxy) {
+    if (!proxy->has_auth) {
+        wait_for_proxy_login();
+        return;
+    }
+    char error[sizeof(proxy->host) + sizeof(proxy->port) + 64];
+    snprintf(error, sizeof(error), "proxy %s:%s refused the login (407)", proxy->host, proxy->port);
+    send_proxy_event(event_login_rejected, error);
+    wait_for_proxy_login();
+    set_proxy_state(proxy_state_login_rejected);
+}
+
+static void report_accepted_proxy(void) {
+    if (get_proxy_state() != proxy_state_connecting) {
+        return;
+    }
+    set_proxy_state(proxy_state_connected);
+    send_proxy_event(event_connected, NULL);
 }
 
 static event rt_status_to_event(rt_status rts) {
@@ -534,7 +670,10 @@ static void on_event(const base_event *ev) {
                 break;
             }
 
-            id->Loaded = true;
+            // the event of a context turned off when the user's proxy was dropped does not make it loaded
+            if (!waits_for_user_proxy()) {
+                id->Loaded = true;
+            }
 
             action_event controller_event = {0};
             controller_event.Op = strdup("controller");
@@ -580,7 +719,11 @@ static void on_event(const base_event *ev) {
                 ZITI_LOG(DEBUG, "ztx[%s] controller connected", ev->identifier);
             } else {
                 controller_event.Action = strdup(event_name(event_disconnected));
-                ZITI_LOG(ERROR, "ztx[%s] failed to connect to controller due to %s", ev->identifier, zev->status);
+                if (zev->code == ZITI_DISABLED && contexts_off_for_user_proxy) {
+                    ZITI_LOG(DEBUG, "ztx[%s] context is off until the signed-in user's proxy comes back", ev->identifier);
+                } else {
+                    ZITI_LOG(ERROR, "ztx[%s] failed to connect to controller due to %s", ev->identifier, zev->status);
+                }
             }
 
             send_identity_event(id, event_name(event_added));
@@ -1429,6 +1572,7 @@ static int init_proxy_connector(const char *url) {
     return 0;
 }
 
+// a saved manual proxy that answers 407 makes the run wait for SetUserProxy, in drop_rejected_proxy
 static int install_saved_proxy_connector() {
     const char *url = get_saved_proxy_url();
     proxy_endpoint endpoint;
@@ -1442,15 +1586,21 @@ static int install_saved_proxy_connector() {
     // tlsuv hands out its direct connector only as the global connector
     tlsuv_set_global_connector(NULL);
     const tlsuv_connector_t *direct = tlsuv_global_connector();
-    proxy_connector = new_proxy_connector(direct);
+    proxy_connector = new_proxy_connector(direct, report_accepted_proxy, drop_rejected_proxy);
     tlsuv_set_global_connector(proxy_connector);
     proxy_mode mode = get_saved_proxy_mode();
     if (mode == proxy_mode_Unknown) {
         set_connector_no_proxy(proxy_connector);
     } else if (mode == proxy_mode_manual && url != NULL) {
         set_connector_proxy(proxy_connector, &endpoint);
+        set_proxy_state(proxy_state_connecting);
+    } else if (mode == proxy_mode_system && url == NULL) {
+        ZITI_LOG(INFO, "Proxy is set to system, waiting for SetUserProxy");
+        set_proxy_state(proxy_state_waiting_for_system_proxy);
+        mark_active_identities_not_loaded();
     } else {
-        ZITI_LOG(ERROR, "invalid saved proxy with Mode %s: Mode manual needs a Url", proxy_modes.name(mode));
+        ZITI_LOG(ERROR, "invalid saved proxy with Mode %s: Mode manual needs a Url, and Mode system takes none",
+                 proxy_modes.name(mode));
         return -1;
     }
     return 0;
@@ -3112,8 +3262,10 @@ static int set_proxy_opts(int argc, char *argv[]) {
 
     tunnel_set_proxy set_proxy_options = {0};
     if (optind >= argc) {
-        fprintf(stderr, "expected a proxy url or none\n");
+        fprintf(stderr, "expected a proxy url, system or none\n");
         errors++;
+    } else if (strcasecmp(argv[optind], "system") == 0) {
+        set_proxy_options.mode = proxy_mode_system;
     } else if (strcasecmp(argv[optind], "none") == 0) {
         set_proxy_options.mode = proxy_mode_none;
     } else {
@@ -3127,6 +3279,47 @@ static int set_proxy_opts(int argc, char *argv[]) {
 
     size_t json_len;
     cmd.data = tunnel_set_proxy_to_json(&set_proxy_options, MODEL_JSON_COMPACT, &json_len);
+
+    return optind;
+}
+
+static int set_user_proxy_opts(int argc, char *argv[]) {
+    static struct option opts[] = {
+            {"proxy", required_argument, NULL, 'x'},
+            {"username", required_argument, NULL, 'u'},
+            {"password", required_argument, NULL, 'p'},
+            {0, 0, 0, 0},
+    };
+    int c, option_index, errors = 0;
+    optind = 0;
+
+    tunnel_set_user_proxy set_user_proxy_options = {0};
+    while ((c = getopt_long(argc, argv, "x:u:p:",
+                            opts, &option_index)) != -1) {
+        switch (c) {
+            case 'x':
+                set_user_proxy_options.url = optarg;
+                break;
+            case 'u':
+                set_user_proxy_options.username = optarg;
+                break;
+            case 'p':
+                set_user_proxy_options.password = optarg;
+                break;
+            default: {
+                fprintf(stderr, "Unknown option '%c'\n", c);
+                errors++;
+                break;
+            }
+        }
+    }
+
+    CHECK_COMMAND_ERRORS(errors);
+
+    cmd.command = TunnelCommand_SetUserProxy;
+
+    size_t json_len;
+    cmd.data = tunnel_set_user_proxy_to_json(&set_user_proxy_options, MODEL_JSON_COMPACT, &json_len);
 
     return optind;
 }
@@ -3473,7 +3666,7 @@ static CommandLine run_cmd = make_command("run", "run Ziti tunnel (required supe
                                           "\t-i|--identity <identity>\trun with provided identity file (required)\n"
                                           "\t-I|--identity-dir <dir>\tload identities from provided directory\n"
                                           "\t-x|--proxy type://[username[:password]@]hostname_or_ip:port\tproxy to use when"
-                                          " connecting to OpenZiti controller and edge routers, takes precedence over HTTP_PROXY, and either one over the proxy saved by set_proxy, which set_proxy then refuses to change. 'http' is currently the only supported type.\n"
+                                          " connecting to OpenZiti controller and edge routers, takes precedence over HTTP_PROXY, and either one over the proxy saved by set_proxy, which set_proxy and set_user_proxy then refuse to change. 'http' is currently the only supported type.\n"
                                           "\t-2|--l2\tenable layer 2 services\n"
                                           "\t-O|--intercept-only\tintercept services, but host none for this run (not saved; overrides set_intercept_only)\n"
                                           PCAP_OPTS_DETAIL
@@ -3491,7 +3684,7 @@ static CommandLine run_host_cmd = make_command("run-host", "run Ziti tunnel to h
                                           "\t-i|--identity <identity>\trun with provided identity file (required)\n"
                                           "\t-I|--identity-dir <dir>\tload identities from provided directory\n"
                                           "\t-x|--proxy type://[username[:password]@]hostname_or_ip:port\tproxy to use when"
-                                          " connecting to OpenZiti controller and edge routers, takes precedence over HTTP_PROXY, and either one over the proxy saved by set_proxy, which set_proxy then refuses to change\n"
+                                          " connecting to OpenZiti controller and edge routers, takes precedence over HTTP_PROXY, and either one over the proxy saved by set_proxy, which set_proxy and set_user_proxy then refuse to change\n"
                                           "\t-v|--verbose N\tset log level, higher level -- more verbose (default 3)\n"
                                           "\t-r|--refresh N\tset service polling interval in seconds (default 10)\n"
                                           "\t-P|--pipe <name>\tIPC socket discriminator suffix for running multiple ziti-edge-tunnel instances side-by-side. "
@@ -3546,11 +3739,22 @@ static CommandLine set_intercept_only_cmd = make_command("set_intercept_only", "
 static CommandLine set_proxy_cmd = make_command("set_proxy",
                                                 "Save or remove the proxy used to reach the OpenZiti controller and edge routers,"
                                                 " applied now",
-                                                "<url> | none",
+                                                "<url> | system | none",
                                                 "\t<url>\ttype://[username:password@]hostname_or_ip:port, the proxy to save, used when run has no -x"
-                                                " and HTTP_PROXY is not set. a login in the url is saved too\n"
+                                                " and HTTP_PROXY is not set. a login in the url is saved too, and kept when users sign out\n"
+                                                "\tsystem\tthe proxy is the signed-in user's system proxy setting,"
+                                                " so nothing connects until set_user_proxy\n"
                                                 "\tnone\tremove the saved proxy\n",
                                                 set_proxy_opts, send_message_to_tunnel_fn);
+static CommandLine set_user_proxy_cmd = make_command("set_user_proxy",
+                                                     "Give the signed-in user's proxy and login, or nothing to connect with no proxy",
+                                                     "[-x <url> [-u <username> [-p <password>]]]",
+                                                     "\t-x|--proxy type://hostname_or_ip:port\tthe user's proxy, required with --username."
+                                                     " with no option in Mode system, the user's identities connect with no proxy\n"
+                                                     "\t-u|--username\tproxy username, given with --proxy\n"
+                                                     "\t-p|--password\tproxy password, given with --username\n"
+                                                     "\tkept in memory until the next start, or on Windows until that user signs out or leaves the console\n",
+                                                     set_user_proxy_opts, send_message_to_tunnel_fn);
 static CommandLine update_tun_ip_cmd = make_command("update_tun_ip", "Update tun ip of the tunneler", "[-t <tunip>] [-p <prefixlength>] [-d <AddDNS>]",
                                                     "\t-t|--tunip\ttun ipv4 of the tunneler\n"
                                                     "\t-p|--prefixlength\ttun ipv4 prefix length of the tunneler\n"
@@ -3603,6 +3807,7 @@ static CommandLine *main_cmds[] = {
         &set_log_level_cmd,
         &set_intercept_only_cmd,
         &set_proxy_cmd,
+        &set_user_proxy_cmd,
         &update_tun_ip_cmd,
         &update_l2_opts_cmd,
 #if _WIN32
@@ -3659,6 +3864,31 @@ void endpoint_status_change(bool woken, bool unlocked) {
     status_change->unlocked = unlocked;
 
     ziti_tunnel_async_send(NULL, endpoint_status_change_function, status_change);
+}
+
+void remember_user_proxy_sender(uint32_t session_id) {
+    has_user_proxy_sender = true;
+    user_proxy_sender_session_id = session_id;
+}
+
+static void drop_user_proxy_of_session_function(uv_loop_t *loop, void *ctx) {
+    uint32_t session_id = (uint32_t) (uintptr_t) ctx;
+    if (!has_user_proxy_sender || user_proxy_sender_session_id != session_id) {
+        ZITI_LOG(DEBUG, "Windows session %u ended: it did not send the user's proxy", session_id);
+        return;
+    }
+    ZITI_LOG(INFO, "Windows session %u ended, dropping the proxy login sent with SetUserProxy", session_id);
+    has_user_proxy_sender = false;
+    // a manual proxy gets a login only after it answered 407
+    if (get_saved_proxy_mode() == proxy_mode_system) {
+        wait_for_system_proxy();
+    } else {
+        wait_for_proxy_login();
+    }
+}
+
+void drop_user_proxy_of_session(uint32_t session_id) {
+    ziti_tunnel_async_send(NULL, drop_user_proxy_of_session_function, (void *) (uintptr_t) session_id);
 }
 
 void scm_service_init(char *config_path) {

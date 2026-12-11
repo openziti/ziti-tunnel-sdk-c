@@ -111,11 +111,28 @@ bool get_saved_intercept_only();
 void set_saved_proxy(proxy_mode mode, const char *url);
 proxy_mode get_saved_proxy_mode();
 const char *get_saved_proxy_url();
+// the proxy SetUserProxy gave, which status shows in place of the saved Url in Mode system. NULL clears it
+void set_user_proxy_url(const char *url);
+// where this run is with the signed-in user's proxy. none when it does not take one
+typedef enum {
+    proxy_state_none,
+    proxy_state_waiting_for_system_proxy,
+    proxy_state_auth_required,
+    proxy_state_login_rejected,
+    proxy_state_connecting,
+    proxy_state_connected,
+    proxy_state_connected_without_proxy,
+} proxy_state;
+void set_proxy_state(proxy_state state);
+proxy_state get_proxy_state();
 proxy_info *get_proxy_status();
+// true while nothing may connect through the proxy: before SetUserProxy, and after the proxy rejected the login
+bool waits_for_user_proxy();
 // the startup option or variable whose proxy wins over the saved one, and that proxy's url, which status shows in
 // place of the saved Url. With no proxy saved, status shows no Proxy. NULL when none does
 void set_proxy_override(const char *source, const char *url);
 const char *get_proxy_override_source();
+void mark_active_identities_not_loaded();
 #ifdef ENABLE_PCAP
 void set_pcap_ifname(const char* pcap_ifname);
 const char *get_pcap_ifname();

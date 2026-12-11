@@ -86,7 +86,8 @@ XX(Enroll, __VA_ARGS__)         \
 XX(ExternalAuth, __VA_ARGS__)   \
 XX(SetUpstreamDNS, __VA_ARGS__) \
 XX(SetInterceptOnly, __VA_ARGS__) \
-XX(SetProxy, __VA_ARGS__)
+XX(SetProxy, __VA_ARGS__)       \
+XX(SetUserProxy, __VA_ARGS__)
 
 DECLARE_ENUM(TunnelCommand, TUNNEL_COMMANDS)
 
@@ -225,16 +226,23 @@ XX(loglevel, model_string, none, Level, __VA_ARGS__)
 #define TUNNEL_SET_INTERCEPT_ONLY(XX, ...) \
 XX(intercept_only, model_bool, ptr, InterceptOnly, __VA_ARGS__)
 
-// none: no proxy. manual: the proxy URL saved with SetProxy
+// none: no proxy. manual: the proxy URL saved with SetProxy. system: the signed-in user's proxy, sent with
+// SetUserProxy
 #define PROXY_MODES(XX, ...) \
 XX(none, __VA_ARGS__) \
-XX(manual, __VA_ARGS__)
+XX(manual, __VA_ARGS__) \
+XX(system, __VA_ARGS__)
 
 DECLARE_ENUM(proxy_mode, PROXY_MODES)
 
 #define TUNNEL_SET_PROXY(XX, ...) \
 XX(mode, proxy_mode, none, Mode, __VA_ARGS__) \
 XX(url, model_string, none, Url, __VA_ARGS__)
+
+#define TUNNEL_SET_USER_PROXY(XX, ...) \
+XX(url, model_string, none, Url, __VA_ARGS__) \
+XX(username, model_string, none, Username, __VA_ARGS__) \
+XX(password, model_string, none, Password, __VA_ARGS__)
 
 #define TUNNEL_TUN_IP_V4(XX, ...) \
 XX(tunIP, model_string, none, TunIPv4, __VA_ARGS__) \
@@ -305,6 +313,7 @@ DECLARE_MODEL(tunnel_command_inline, TUNNEL_CMD_INLINE)
 DECLARE_MODEL(tunnel_set_log_level, TUNNEL_SET_LOG_LEVEL)
 DECLARE_MODEL(tunnel_set_intercept_only, TUNNEL_SET_INTERCEPT_ONLY)
 DECLARE_MODEL(tunnel_set_proxy, TUNNEL_SET_PROXY)
+DECLARE_MODEL(tunnel_set_user_proxy, TUNNEL_SET_USER_PROXY)
 DECLARE_MODEL(tunnel_tun_ip_v4, TUNNEL_TUN_IP_V4)
 DECLARE_MODEL(tunnel_l2_options, TUNNEL_L2_OPTIONS)
 DECLARE_MODEL(tunnel_interface_config, TUNNEL_INTERFACE_CONFIG)
