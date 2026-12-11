@@ -37,6 +37,10 @@ XX(Fingerprint, model_string, none, Fingerprint, __VA_ARGS__)
 STATUS_EVENT(XX, __VA_ARGS__) \
 XX(Status, tunnel_status, ptr, Status, __VA_ARGS__)
 
+#define PROXY_EVENT(XX, ...) \
+ACTION_EVENT(XX, __VA_ARGS__) \
+XX(Error, model_string, none, Error, __VA_ARGS__)
+
 #define IDENTITY_EVENT(XX, ...) \
 ACTION_EVENT(XX, __VA_ARGS__) \
 XX(Id, tunnel_identity, ptr, Id, __VA_ARGS__)
@@ -105,13 +109,17 @@ XX(changed, __VA_ARGS__) \
 XX(normal, __VA_ARGS__) \
 XX(connected, __VA_ARGS__)     \
 XX(needs_ext_login, __VA_ARGS__) \
-XX(disconnected, __VA_ARGS__)
+XX(disconnected, __VA_ARGS__) \
+XX(waiting_for_system_proxy, __VA_ARGS__) \
+XX(proxy_auth_required, __VA_ARGS__) \
+XX(login_rejected, __VA_ARGS__)
 
 DECLARE_ENUM(event_severity, EVENT_SEVERITY)
 DECLARE_ENUM(event, EVENT_ACTIONS)
 DECLARE_MODEL(status_event, STATUS_EVENT)
 DECLARE_MODEL(action_event, ACTION_EVENT)
 DECLARE_MODEL(tunnel_status_event, TUNNEL_STATUS_EVENT)
+DECLARE_MODEL(proxy_event, PROXY_EVENT)
 DECLARE_MODEL(identity_event, IDENTITY_EVENT)
 DECLARE_MODEL(services_event, SERVICES_EVENT)
 DECLARE_MODEL(mfa_status_event, MFA_STATUS_EVENT)
