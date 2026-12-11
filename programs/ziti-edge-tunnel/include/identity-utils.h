@@ -108,6 +108,14 @@ bool get_intercept_only();
 // the intercept-only choice saved in config.json
 void set_saved_intercept_only(bool intercept_only);
 bool get_saved_intercept_only();
+void set_saved_proxy(proxy_mode mode, const char *url);
+proxy_mode get_saved_proxy_mode();
+const char *get_saved_proxy_url();
+proxy_info *get_proxy_status();
+// the startup option or variable whose proxy wins over the saved one, and that proxy's url, which status shows in
+// place of the saved Url. With no proxy saved, status shows no Proxy. NULL when none does
+void set_proxy_override(const char *source, const char *url);
+const char *get_proxy_override_source();
 #ifdef ENABLE_PCAP
 void set_pcap_ifname(const char* pcap_ifname);
 const char *get_pcap_ifname();
