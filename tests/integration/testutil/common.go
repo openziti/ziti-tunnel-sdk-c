@@ -182,28 +182,36 @@ func SetupWorkingExtJwtSigner(t *testing.T, overlay *Overlay, idp *IdP) (string,
 	return workingExtJwtSignerName, id
 }
 
-// parseVersion splits a "vX.XX.X" style version into its major, minor and patch numbers. A missing patch is 0, and
-// a pre-release suffix ("2.1.0-pre3") is dropped.
-func parseVersion(version string) (int, int, int, error) {
+// parseVersion splits a "vX.XX.X" style version into its major, minor, patch and tweak numbers, the tweak being the
+// commits since the tag that a non-tag ZET build appends ("v1.23.3.4"). A missing patch or tweak is 0, and a
+// pre-release suffix ("2.1.0-pre3") is dropped.
+func parseVersion(version string) (int, int, int, int, error) {
 	parts := strings.Split(strings.TrimPrefix(version, "v"), ".")
 	if len(parts) < 2 {
-		return 0, 0, 0, fmt.Errorf("unparsable version %q", version)
+		return 0, 0, 0, 0, fmt.Errorf("unparsable version %q", version)
 	}
 	major, err := strconv.Atoi(parts[0])
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("unparsable version %q: %w", version, err)
+		return 0, 0, 0, 0, fmt.Errorf("unparsable version %q: %w", version, err)
 	}
 	minor, err := strconv.Atoi(parts[1])
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("unparsable version %q: %w", version, err)
+		return 0, 0, 0, 0, fmt.Errorf("unparsable version %q: %w", version, err)
 	}
 	patch := 0
 	if len(parts) > 2 {
 		digits, _, _ := strings.Cut(parts[2], "-")
 		patch, err = strconv.Atoi(digits)
 		if err != nil {
-			return 0, 0, 0, fmt.Errorf("unparsable version %q: %w", version, err)
+			return 0, 0, 0, 0, fmt.Errorf("unparsable version %q: %w", version, err)
 		}
 	}
-	return major, minor, patch, nil
+	tweak := 0
+	if len(parts) > 3 {
+		tweak, err = strconv.Atoi(parts[3])
+		if err != nil {
+			return 0, 0, 0, 0, fmt.Errorf("unparsable version %q: %w", version, err)
+		}
+	}
+	return major, minor, patch, tweak, nil
 }
