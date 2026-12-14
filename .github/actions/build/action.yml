@@ -24,7 +24,7 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: |
-        brew install autoconf autoconf-archive automake pkg-config md5sha1sum libtool
+        brew install autoconf autoconf-archive automake pkg-config libtool
 
     - name: simple build
       run: echo "preset = ${{ inputs.preset }}"
@@ -46,8 +46,9 @@ runs:
       env:
         DISTRO_LABEL: ${{ format('{0}-{1}', matrix.distro.name, matrix.distro.version) }}
         KEY_PREFIX: vcpkg_cache-cmake-${{ inputs.preset }}
+        VCPKG_JSON_HASH: ${{ hashFiles('vcpkg.json') }}
       run: |
-        common_key="${KEY_PREFIX}-vcpkg_json_md5=$(md5sum ./vcpkg.json | awk '{ print $1 }')"
+        common_key="${KEY_PREFIX}-vcpkg_json_hash=${VCPKG_JSON_HASH}"
         if [ "${RUNNER_OS}" != "Linux" ]; then
           echo "key=${common_key}-ImageVersion=${ImageVersion}" | tee -a $GITHUB_OUTPUT      
         else
