@@ -85,18 +85,44 @@ func (p *HttpProxy) Usernames() []string {
 	return append([]string(nil), p.users...)
 }
 
-func (p *HttpProxy) closeAndWait() {
-	require.NoError(p.t, p.listener.Close(), "close http proxy listener %s", p.Addr)
+// SetRequiredLogin makes the proxy answer 407 from the next CONNECT on unless it sends requiredLogin ("user:password").
+func (p *HttpProxy) SetRequiredLogin(requiredLogin string) {
 	p.mu.Lock()
-	p.closed = true
+	defer p.mu.Unlock()
+	p.requiredLogin = requiredLogin
+}
+
+// DropClients closes every relayed connection, as a proxy restart does, and keeps listening.
+func (p *HttpProxy) DropClients() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for client := range p.clients {
 		p.logUnlessClosed("close client "+client.RemoteAddr().String(), client.Close())
 	}
-	p.mu.Unlock()
+}
+
+func (p *HttpProxy) StopListeningAndDropClients() {
+	require.NoError(p.t, p.listener.Close(), "close http proxy listener %s", p.Addr)
+	p.DropClients()
 	p.serving.Wait()
 }
 
-// logUnlessClosed logs err, except the one closeAndWait causes by closing a connection under a read or write.
+func (p *HttpProxy) ListenAgain() {
+	listener, err := net.Listen("tcp", p.Addr)
+	require.NoError(p.t, err, "listen tcp again for http proxy %s", p.Addr)
+	p.listener = listener
+	p.serving.Add(1)
+	go p.acceptLoop()
+}
+
+func (p *HttpProxy) closeAndWait() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.StopListeningAndDropClients()
+}
+
+// logUnlessClosed logs err, except the one a close causes by closing a connection under a read or write.
 func (p *HttpProxy) logUnlessClosed(action string, err error) {
 	if err != nil && !errors.Is(err, net.ErrClosed) {
 		p.t.Logf("http proxy %s: %s: %v", p.Addr, action, err)
@@ -151,8 +177,9 @@ func (p *HttpProxy) serve(client net.Conn) {
 	sentUser, _, _ := strings.Cut(sentLogin, ":")
 	p.mu.Lock()
 	p.users = append(p.users, sentUser)
+	requiredLogin := p.requiredLogin
 	p.mu.Unlock()
-	if p.requiredLogin != "" && sentLogin != p.requiredLogin {
+	if requiredLogin != "" && sentLogin != requiredLogin {
 		_, err = io.WriteString(client, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
 		p.logUnlessClosed("write 407", err)
 		return

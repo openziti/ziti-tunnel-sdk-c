@@ -14,7 +14,8 @@ There are three ways to set the proxy:
 
 `--proxy` overrides the environment variables, and both override the saved proxy. The first two suit a Linux service
 behind a fixed proxy: put them in the systemd unit. `set_proxy` is for a proxy that changes while the tunneler runs,
-such as one chosen in Ziti Desktop Edge. It applies at once, with no restart.
+such as one chosen in Ziti Desktop Edge. It needs no restart: the next connection to the controller or an edge router
+goes through the new proxy.
 
 ```text
 ziti-edge-tunnel run --identity-dir /opt/openziti/etc/identities --proxy http://proxy.example.com:3128
@@ -58,9 +59,9 @@ ziti-edge-tunnel set_user_proxy
 ```
 
 In `system` mode, `-x` is the user's proxy. With no options, the user has no proxy, and their identities connect
-directly. In `manual` mode, `-x` is the saved proxy's URL and `-u` and `-p` are the user's login. The tunneler uses
-that login in place of any login saved in the URL. `set_user_proxy` with no options fails, since the admin's proxy
-can't be skipped.
+directly. In `manual` mode, `-u` and `-p` are the user's login, and the tunneler uses it in place of any login saved
+in the URL. `-x` is still the proxy it connects through, and it does not check that `-x` is the saved proxy, so a
+client sends the saved proxy's URL. `set_user_proxy` with no options fails, since the admin's proxy can't be skipped.
 
 The login goes in `-u` and `-p`, never in the URL. `-u` with no `-p` sends an empty password.
 
@@ -91,25 +92,30 @@ Identities stay disconnected while the tunneler waits for `set_user_proxy`. It w
 - when the proxy answers `407 Proxy Authentication Required`, until `set_user_proxy` gives a login the proxy accepts.
 - on Windows, from the user's sign-out until the next user's Ziti Desktop Edge sends their proxy.
 
-While it waits, adding or enrolling an identity fails with `ziti controller is not available`. An identity can be
-turned off, but not on.
+While it waits, adding an identity and turning an identity on or off fail with:
+
+```text
+waiting for the signed-in user's proxy: send it with SetUserProxy first
+```
 
 ## Status and events
 
 `Status` and each status event include `Proxy` while a proxy is saved:
 
-| Field                   | Description                                                                                |
-|-------------------------|--------------------------------------------------------------------------------------------|
-| `Mode`                  | The saved mode: `manual` or `system`.                                                      |
-| `Url`                   | The proxy in use, password masked. In `system` mode, the one `set_user_proxy` gave.        |
-| `WaitingForSystemProxy` | `true` in `system` mode until the first `set_user_proxy`.                                  |
-| `ProxyAuthRequired`     | `true` from a 407 until the proxy accepts a login. It stays `true` after a rejected login. |
-| `ProxyLoginRejected`    | `true` after the proxy refuses the login it was given.                                     |
+| Field                   | Description                                                                                  |
+|-------------------------|----------------------------------------------------------------------------------------------|
+| `Mode`                  | The saved mode: `manual` or `system`.                                                        |
+| `Url`                   | The saved proxy, password masked, also when `set_user_proxy` gave another URL in `manual`    |
+|                         | mode. In `system` mode, the one `set_user_proxy` gave. With `--proxy` or an environment      |
+|                         | variable, that proxy. Absent while identities connect directly.                              |
+| `WaitingForSystemProxy` | `true` in `system` mode until the first `set_user_proxy`.                                    |
+| `ProxyAuthRequired`     | `true` from a 407 until the proxy accepts a login. It stays `true` after a rejected login.   |
+| `ProxyLoginRejected`    | `true` after the proxy refuses the login it was given.                                       |
 
 When the proxy state changes, the tunneler also sends an event with `Op` `proxy`. Its `Action` is one of:
 
 - `waiting_for_system_proxy`: The tunneler started waiting for the user's proxy.
-- `proxy_auth_required`: The proxy answered 407 to a connect with no login.
+- `proxy_auth_required`: The proxy answered 407 to a connect with no login. It also follows each `login_rejected`.
 - `login_rejected`: The proxy answered 407 to the login it was given. `Error` names the proxy, as in
   `proxy proxy.example.com:3128 refused the login (407)`.
 - `connected`: The proxy accepted a connect, or the user has no proxy and identities connect directly.

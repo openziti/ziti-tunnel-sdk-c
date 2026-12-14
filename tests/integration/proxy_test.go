@@ -30,7 +30,7 @@ import (
 )
 
 func TestSetProxy(t *testing.T) {
-	state.zetClient.RequireMinimumVersion(t, "1.24", "the SetProxy command")
+	state.zetClient.RequireMinimumVersion(t, "1.23.3.1", "the SetProxy command, in every build after v1.23.3")
 	t.Run("savesOverwritesAndClearsSavedProxy", savesOverwritesAndClearsSavedProxy)
 	t.Run("rejectsInvalidSetupAndKeepsSavedProxy", rejectsInvalidSetupAndKeepsSavedProxy)
 	t.Run("cliSavesAndRemovesSavedProxy", cliSavesAndRemovesSavedProxy)
@@ -38,14 +38,17 @@ func TestSetProxy(t *testing.T) {
 	t.Run("savedProxyWithoutLoginConnectsAtStart", savedProxyWithoutLoginConnectsAtStart)
 	t.Run("savedProxyLoginConnectsAcrossRestart", savedProxyLoginConnectsAcrossRestart)
 	t.Run("switchingProxyMovesTheNextConnect", switchingProxyMovesTheNextConnect)
+	t.Run("savedLoginRejectedMidSessionWaitsForNewLogin", savedLoginRejectedMidSessionWaitsForNewLogin)
+	t.Run("proxyOutageReconnectsThroughProxy", proxyOutageReconnectsThroughProxy)
 	t.Run("overridesRefuseProxyCommands", overridesRefuseProxyCommands)
 }
 
 func TestSetUserProxy(t *testing.T) {
-	state.zetClient.RequireMinimumVersion(t, "1.24", "the SetUserProxy command")
+	state.zetClient.RequireMinimumVersion(t, "1.23.3.1", "the SetUserProxy command, in every build after v1.23.3")
 	t.Run("loginProxyWaitsThenConnects", loginProxyWaitsThenConnects)
 	t.Run("systemProxyWaitsThenConnects", systemProxyWaitsThenConnects)
 	t.Run("rejectedLoginStopsConnectsUntilNextLogin", rejectedLoginStopsConnectsUntilNextLogin)
+	t.Run("proxyPasswordChangeMidSessionWaitsForLogin", proxyPasswordChangeMidSessionWaitsForLogin)
 	t.Run("savedProxyWithoutLoginOrRemovedEndsWait", savedProxyWithoutLoginOrRemovedEndsWait)
 	t.Run("offIdentityStaysLoadedThroughWait", offIdentityStaysLoadedThroughWait)
 }
@@ -274,6 +277,64 @@ func switchingProxyMovesTheNextConnect(t *testing.T) {
 	})
 }
 
+func savedLoginRejectedMidSessionWaitsForNewLogin(t *testing.T) {
+	testutil.RunWithTimeoutOf(t, 45*time.Second, func(t *testing.T) {
+		idName := "test_saved_proxy_login_rejected"
+		t.Cleanup(func() { clearSavedProxyAndRestart(t) })
+		enrolled := enrollThroughNoProxy(t, idName)
+		login := testutil.SetUserProxyData{Username: "test_proxy_user", Password: "test-proxy-Saved-5821"}
+		changedLogin := testutil.SetUserProxyData{Username: login.Username, Password: "test-proxy-Changed-3906"}
+		proxy := testutil.StartHttpProxyRequiringLogin(t, login.Username+":"+login.Password)
+		statusUrl := "http://" + login.Username + ":****@" + proxy.Addr
+		saveProxy(t, "http://"+login.Username+":"+login.Password+"@"+proxy.Addr)
+		require.NoError(t, state.zetClient.Restart(), "restart %s\n%s", state.zetClient.Discriminator, state.zetClient.LogPath())
+		state.zetClient.WaitForProxyEvent(t, "connected")
+		state.zetClient.WaitForControllerEvent(t, "connected", idName)
+
+		proxy.SetRequiredLogin(changedLogin.Username + ":" + changedLogin.Password)
+		proxy.DropClients()
+		connectsAtRejection := waitForLoginRejectedAndAssertNoRetry(t, proxy)
+		rejected := reconnectEventsAndWaitForStatus(t)
+		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: statusUrl, ProxyAuthRequired: true, ProxyLoginRejected: true}, rejected.Status.Proxy)
+		require.False(t, findIdentityInStatus(t, rejected, enrolled.Id.Identifier).Loaded, "Loaded after the proxy rejected the saved login")
+
+		saveProxy(t, "http://"+changedLogin.Username+":"+changedLogin.Password+"@"+proxy.Addr)
+		state.zetClient.WaitForProxyEvent(t, "connected")
+		state.zetClient.WaitForControllerEvent(t, "connected", idName)
+		require.Contains(t, proxy.Usernames()[connectsAtRejection:], changedLogin.Username)
+		zetLog, err := os.ReadFile(state.zetClient.LogFile())
+		require.NoError(t, err)
+		require.NotContains(t, string(zetLog), login.Password)
+		require.NotContains(t, string(zetLog), base64.StdEncoding.EncodeToString([]byte(login.Username+":"+login.Password)))
+		require.NotContains(t, string(zetLog), changedLogin.Password)
+		require.NotContains(t, string(zetLog), base64.StdEncoding.EncodeToString([]byte(changedLogin.Username+":"+changedLogin.Password)))
+	})
+}
+
+func proxyOutageReconnectsThroughProxy(t *testing.T) {
+	testutil.RunWithTimeoutOf(t, 90*time.Second, func(t *testing.T) {
+		idName := "test_proxy_outage"
+		t.Cleanup(func() { clearSavedProxyAndRestart(t) })
+		enrollThroughNoProxy(t, idName)
+		proxy := testutil.StartHttpProxy(t)
+		saveProxy(t, proxy.Url())
+		require.NoError(t, state.zetClient.Restart(), "restart %s\n%s", state.zetClient.Discriminator, state.zetClient.LogPath())
+		state.zetClient.WaitForProxyEvent(t, "connected")
+		state.zetClient.WaitForControllerEvent(t, "connected", idName)
+
+		proxy.StopListeningAndDropClients()
+		state.zetClient.WaitForControllerEvent(t, "disconnected", idName)
+		_, connectedDuringOutage := state.zetClient.WaitForControllerEventWithin(t, "connected", idName, 10*time.Second)
+		require.False(t, connectedDuringOutage, "%s reached the controller while its proxy was down", idName)
+
+		connectsBeforeRecovery := len(proxy.Usernames())
+		proxy.ListenAgain()
+		state.zetClient.WaitForControllerEvent(t, "connected", idName)
+		connectsAfterRecovery := len(proxy.Usernames())
+		require.Greater(t, connectsAfterRecovery, connectsBeforeRecovery, "%s reconnected without a CONNECT at the proxy", idName)
+	})
+}
+
 func overridesRefuseProxyCommands(t *testing.T) {
 	testutil.RunWithTimeoutOf(t, 30*time.Second, func(t *testing.T) {
 		idName := "test_user_proxy_override"
@@ -432,13 +493,7 @@ func rejectedLoginStopsConnectsUntilNextLogin(t *testing.T) {
 		state.zetClient.WaitForProxyEvent(t, "proxy_auth_required")
 		wrongLoginResp := state.zetClient.SetUserProxy(t, wrongLogin)
 		wrongLoginResp.AssertSuccess()
-		rejectedEvent := state.zetClient.WaitForProxyEvent(t, "login_rejected")
-		require.Equal(t, "proxy "+proxy.Addr+" refused the login (407)", rejectedEvent.Error)
-		state.zetClient.WaitForProxyEvent(t, "proxy_auth_required")
-		connectsAtRejection := settledConnects(t, proxy)
-		require.Never(t, func() bool {
-			return len(proxy.Usernames()) > connectsAtRejection
-		}, 10*time.Second, 250*time.Millisecond, "a CONNECT reached the proxy after it rejected the login")
+		connectsAtRejection := waitForLoginRejectedAndAssertNoRetry(t, proxy)
 		rejected := reconnectEventsAndWaitForStatus(t)
 		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: proxy.Url(), ProxyAuthRequired: true, ProxyLoginRejected: true}, rejected.Status.Proxy)
 		require.False(t, findIdentityInStatus(t, rejected, enrolled.Id.Identifier).Loaded, "Loaded after the proxy rejected the login")
@@ -461,6 +516,39 @@ func rejectedLoginStopsConnectsUntilNextLogin(t *testing.T) {
 		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: proxy.Url(), ProxyAuthRequired: true, ProxyLoginRejected: true}, stillRejected.Status.Proxy)
 
 		assertPasswordsNotExposed(t, wrongLogin, login)
+	})
+}
+
+func proxyPasswordChangeMidSessionWaitsForLogin(t *testing.T) {
+	testutil.RunWithTimeoutOf(t, 45*time.Second, func(t *testing.T) {
+		idName := "test_user_proxy_password_change"
+		t.Cleanup(func() { clearSavedProxyAndRestart(t) })
+		enrolled := enrollThroughNoProxy(t, idName)
+		login := testutil.SetUserProxyData{Username: "test_proxy_user", Password: "test-proxy-Passw0rd-7311"}
+		proxy := testutil.StartHttpProxyRequiringLogin(t, login.Username+":"+login.Password)
+		login.Url = proxy.Url()
+		changedLogin := testutil.SetUserProxyData{Url: proxy.Url(), Username: login.Username, Password: "test-proxy-Changed-2864"}
+		saveProxy(t, proxy.Url())
+		require.NoError(t, state.zetClient.Restart(), "restart %s\n%s", state.zetClient.Discriminator, state.zetClient.LogPath())
+		state.zetClient.WaitForProxyEvent(t, "proxy_auth_required")
+		loginResp := state.zetClient.SetUserProxy(t, login)
+		loginResp.AssertSuccess()
+		state.zetClient.WaitForProxyEvent(t, "connected")
+		state.zetClient.WaitForControllerEvent(t, "connected", idName)
+
+		proxy.SetRequiredLogin(changedLogin.Username + ":" + changedLogin.Password)
+		proxy.DropClients()
+		connectsAtRejection := waitForLoginRejectedAndAssertNoRetry(t, proxy)
+		rejected := reconnectEventsAndWaitForStatus(t)
+		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: proxy.Url(), ProxyAuthRequired: true, ProxyLoginRejected: true}, rejected.Status.Proxy)
+		require.False(t, findIdentityInStatus(t, rejected, enrolled.Id.Identifier).Loaded, "Loaded after the proxy rejected the login")
+
+		changedLoginResp := state.zetClient.SetUserProxy(t, changedLogin)
+		changedLoginResp.AssertSuccess()
+		state.zetClient.WaitForProxyEvent(t, "connected")
+		state.zetClient.WaitForControllerEvent(t, "connected", idName)
+		require.Contains(t, proxy.Usernames()[connectsAtRejection:], changedLogin.Username)
+		assertPasswordsNotExposed(t, login, changedLogin)
 	})
 }
 
@@ -601,6 +689,18 @@ func settledConnects(t *testing.T, proxy *testutil.HttpProxy) int {
 		return connects == previous
 	}, 5*time.Second, 500*time.Millisecond, "CONNECTs kept reaching the proxy at %s", proxy.Addr)
 	return connects
+}
+
+// waitForLoginRejectedAndAssertNoRetry returns the CONNECTs at proxy when it rejected the login.
+func waitForLoginRejectedAndAssertNoRetry(t *testing.T, proxy *testutil.HttpProxy) int {
+	rejectedEvent := state.zetClient.WaitForProxyEvent(t, "login_rejected")
+	require.Equal(t, "proxy "+proxy.Addr+" refused the login (407)", rejectedEvent.Error)
+	state.zetClient.WaitForProxyEvent(t, "proxy_auth_required")
+	connectsAtRejection := settledConnects(t, proxy)
+	require.Never(t, func() bool {
+		return len(proxy.Usernames()) > connectsAtRejection
+	}, 10*time.Second, 250*time.Millisecond, "a CONNECT reached the proxy at %s after it rejected the login", proxy.Addr)
+	return connectsAtRejection
 }
 
 // the controller connected event a proxy switch sends can arrive before the one the toggle brings
