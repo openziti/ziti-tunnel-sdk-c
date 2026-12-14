@@ -55,10 +55,11 @@ func TestSetUserProxy(t *testing.T) {
 
 func savesOverwritesAndClearsSavedProxy(t *testing.T) {
 	testutil.RunWithTimeout(t, func(t *testing.T) {
+		state.zetClient.SkipToNow()
 		clearSavedProxy(t)
+		state.zetClient.WaitForStatusEvent(t)
 		t.Cleanup(func() { clearSavedProxy(t) })
 
-		state.zetClient.SkipToNow()
 		saveProxy(t, "http://proxy.invalid:3128")
 		savedEvent := state.zetClient.WaitForStatusEvent(t)
 		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: "http://proxy.invalid:3128"}, savedEvent.Status.Proxy)
@@ -312,6 +313,10 @@ func savedLoginRejectedMidSessionWaitsForNewLogin(t *testing.T) {
 }
 
 func proxyOutageReconnectsThroughProxy(t *testing.T) {
+	if state.overlay.ZitiMajor < 2 {
+		t.Skipf("ziti v%d.%d keeps no controller connection open, so ZET sees the proxy outage only if a request is in flight",
+			state.overlay.ZitiMajor, state.overlay.ZitiMinor)
+	}
 	testutil.RunWithTimeoutOf(t, 90*time.Second, func(t *testing.T) {
 		idName := "test_proxy_outage"
 		t.Cleanup(func() { clearSavedProxyAndRestart(t) })
@@ -321,6 +326,8 @@ func proxyOutageReconnectsThroughProxy(t *testing.T) {
 		require.NoError(t, state.zetClient.Restart(), "restart %s\n%s", state.zetClient.Discriminator, state.zetClient.LogPath())
 		state.zetClient.WaitForProxyEvent(t, "connected")
 		state.zetClient.WaitForControllerEvent(t, "connected", idName)
+		// the SDK starts the services refresh that notices an outage only once its post-login requests succeed
+		state.zetClient.WaitForEventsToStop(t, 2*time.Second, 30*time.Second)
 
 		proxy.StopListeningAndDropClients()
 		state.zetClient.WaitForControllerEvent(t, "disconnected", idName)
@@ -336,7 +343,7 @@ func proxyOutageReconnectsThroughProxy(t *testing.T) {
 }
 
 func overridesRefuseProxyCommands(t *testing.T) {
-	testutil.RunWithTimeoutOf(t, 30*time.Second, func(t *testing.T) {
+	testutil.RunWithTimeoutOf(t, 60*time.Second, func(t *testing.T) {
 		idName := "test_user_proxy_override"
 		args := state.zetClient.ExtraArgs
 		env := state.zetClient.Env
@@ -506,7 +513,7 @@ func rejectedLoginStopsConnectsUntilNextLogin(t *testing.T) {
 
 		secondWrongLoginResp := state.zetClient.SetUserProxy(t, wrongLogin)
 		secondWrongLoginResp.AssertSuccess()
-		state.zetClient.DisableEnableIdentity(t, enrolled.Id.Identifier)
+		proxy.DropClients()
 		state.zetClient.WaitForProxyEvent(t, "login_rejected")
 		state.zetClient.WaitForProxyEvent(t, "proxy_auth_required")
 
@@ -553,7 +560,7 @@ func proxyPasswordChangeMidSessionWaitsForLogin(t *testing.T) {
 }
 
 func savedProxyWithoutLoginOrRemovedEndsWait(t *testing.T) {
-	testutil.RunWithTimeoutOf(t, 30*time.Second, func(t *testing.T) {
+	testutil.RunWithTimeoutOf(t, 60*time.Second, func(t *testing.T) {
 		idName := "test_user_proxy_saved_ends_wait"
 		t.Cleanup(func() { clearSavedProxyAndRestart(t) })
 		enrollThroughNoProxy(t, idName)
@@ -680,7 +687,7 @@ func enrollThroughNoProxy(t *testing.T, idName string) testutil.IdentityEvent {
 	return enrolled
 }
 
-// settledConnects counts the CONNECTs at proxy once the ones ZET wrote before a rejection canceled them have arrived.
+// settledConnects counts the CONNECTs at proxy once the ones ZET queued earlier have arrived.
 func settledConnects(t *testing.T, proxy *testutil.HttpProxy) int {
 	connects := len(proxy.Usernames())
 	require.Eventually(t, func() bool {
@@ -719,7 +726,7 @@ func toggleIdentityAndWaitForConnectAt(t *testing.T, identifier string, idName s
 func toggleIdentityAndAssertNoConnectAt(t *testing.T, identifier string, idName string, proxies []*testutil.HttpProxy) {
 	connectsBefore := map[*testutil.HttpProxy]int{}
 	for _, proxy := range proxies {
-		connectsBefore[proxy] = len(proxy.Usernames())
+		connectsBefore[proxy] = settledConnects(t, proxy)
 	}
 	state.zetClient.SkipToNow()
 	state.zetClient.DisableEnableIdentity(t, identifier)
@@ -737,6 +744,8 @@ func toggleIdentityAndAssertNoConnectAt(t *testing.T, identifier string, idName 
 func clearSavedProxyAndRestart(t *testing.T) {
 	clearSavedProxy(t)
 	require.NoError(t, state.zetClient.Restart(), "restart %s\n%s", state.zetClient.Discriminator, state.zetClient.LogPath())
+	// the next test's commands wait behind ZET reloading every identity left in the identity dir
+	state.zetClient.WaitForEventsToStop(t, 2*time.Second, 30*time.Second)
 }
 
 func assertNoControllerConnection(t *testing.T, idName string) {

@@ -418,6 +418,28 @@ func (c *EventClient) WaitForStatusEvent(t *testing.T) TunnelStatusEvent {
 	return ev
 }
 
+// WaitForEventsToStop returns once no event has arrived for quiet, and fails after within.
+func (c *EventClient) WaitForEventsToStop(t *testing.T, quiet, within time.Duration) {
+	t.Helper()
+	notify, _, unsubscribe := c.subscribe()
+	defer unsubscribe()
+
+	deadline := time.After(within)
+	for {
+		c.mu.Lock()
+		readErr := c.readErr
+		c.mu.Unlock()
+		require.NoError(t, readErr, "event reader exited waiting for events to stop")
+		select {
+		case <-notify:
+		case <-time.After(quiet):
+			return
+		case <-deadline:
+			require.FailNow(t, "events kept arriving", "no %s without an event within %s", quiet, within)
+		}
+	}
+}
+
 func (c *EventClient) WaitForProxyEvent(t *testing.T, action string) ProxyEvent {
 	raw := c.waitForEvent(t, "proxy", action, "")
 	var ev ProxyEvent

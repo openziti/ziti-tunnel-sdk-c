@@ -65,6 +65,8 @@ client sends the saved proxy's URL. `set_user_proxy` with no options fails, sinc
 
 The login goes in `-u` and `-p`, never in the URL. `-u` with no `-p` sends an empty password.
 
+A new proxy or login applies to new connections. Connections already open keep the proxy and login they opened with.
+
 The tunneler keeps the login in memory only, so a restart forgets it. On Windows, it also drops the login when the
 user signs out or their session leaves the console, and it accepts `set_user_proxy` only from the session at the
 console. It logs that it received `set_user_proxy` or `set_proxy`, never what the command held, so a proxy password
