@@ -69,6 +69,46 @@ runs:
         configurePreset: ci-${{ inputs.preset }}
         configurePresetAdditionalArgs: "[ `-B`, `./build` ]"
 
+    - name: diagnose OpenSSL header resolution (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        inc=./build/vcpkg_installed/${VCPKG_DEFAULT_TRIPLET:-x64-osx}/include
+        echo "::group::vcpkg OpenSSL headers in ${inc}"
+        ls -l "${inc}"/openssl/{types,opensslv,ssl}.h || true
+        grep -E 'define OPENSSL_VERSION_STR' "${inc}"/openssl/opensslv.h || true
+        echo "::endgroup::"
+
+        echo "::group::Homebrew OpenSSL in /usr/local"
+        ls -ld /usr/local/include/openssl /usr/local/opt/openssl* 2>&1 || true
+        grep -E 'define OPENSSL_VERSION_STR' /usr/local/include/openssl/opensslv.h 2>&1 || true
+        echo "::endgroup::"
+
+        echo "::group::environment (paths, flags, sdk)"
+        env | grep -iE 'path|flags|sdk|include|triplet' | sort || true
+        echo "::endgroup::"
+
+        echo "::group::compiler"
+        which cc; ls -l /usr/bin/cc; cc --version || true
+        xcode-select -p || true
+        echo "::endgroup::"
+
+        echo "::group::cc search order with vcpkg -isystem"
+        echo '#include <openssl/types.h>' | /usr/bin/cc -v -H -E -isystem "${inc}" -x c - 2>&1 >/dev/null \
+          | sed -n '/search starts here/,/End of search/p;/^\.\.* /p' || true
+        echo "::endgroup::"
+
+        echo "::group::tlsuv keys.c headers with the failing compile's include flags"
+        keys_c=./build/_deps/tlsuv-src/src/openssl/keys.c
+        if [ -f "${keys_c}" ]; then
+          /usr/bin/cc -H -E -DUSE_OPENSSL \
+            -I./build/_deps/tlsuv-src/include -isystem "${inc}" \
+            "${keys_c}" 2>&1 >/dev/null | grep -E 'openssl/|uv\.h' | head -40 || true
+        else
+          echo "${keys_c} not found"
+        fi
+        echo "::endgroup::"
+
     - name: build ziti-edge-tunnel (non-linux)
       if: runner.os != 'Linux'
       shell: bash
