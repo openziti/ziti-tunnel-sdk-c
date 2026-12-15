@@ -42,7 +42,8 @@ If the saved proxy URL does not parse, `run` exits with code 1, as it does for a
     with the password masked, as `http://alice:****@proxy.example.com:3128`.
   - With no login in the URL, a proxy that answers 407 makes the tunneler wait for the signed-in user's login from
     `set_user_proxy`. A client in the user's session, such as Ziti Desktop Edge, keeps that login and sends it. On
-    Windows, when the user signs out, the tunneler drops the login, and identities disconnect until the next user's
+    Windows, when the user signs out, the tunneler drops the login and connects through the saved proxy again, with
+    the login saved in the URL if it has one. If the proxy answers 407, identities disconnect until the next user's
     login arrives.
 - `system`: The proxy in the signed-in user's operating system settings. This is for desktops where each user's
   proxy comes from their own settings. The tunneler runs as a service with no user, so it can't read them. A client
@@ -60,8 +61,8 @@ ziti-edge-tunnel set_user_proxy
 
 In `system` mode, `-x` is the user's proxy. With no options, the user has no proxy, and their identities connect
 directly. In `manual` mode, `-u` and `-p` are the user's login, and the tunneler uses it in place of any login saved
-in the URL. `-x` is still the proxy it connects through, and it does not check that `-x` is the saved proxy, so a
-client sends the saved proxy's URL. `set_user_proxy` with no options fails, since the admin's proxy can't be skipped.
+in the URL. `-x` must name the saved proxy's host and port, and any other proxy fails, since the admin's proxy can't
+be skipped. `set_user_proxy` with no options fails for the same reason.
 
 The login goes in `-u` and `-p`, never in the URL. `-u` with no `-p` sends an empty password.
 
