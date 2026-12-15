@@ -111,7 +111,7 @@ bool get_saved_intercept_only();
 void set_saved_proxy(proxy_mode mode, const char *url);
 proxy_mode get_saved_proxy_mode();
 const char *get_saved_proxy_url();
-// the proxy SetUserProxy gave, which status shows in place of the saved Url in Mode system. NULL clears it
+// the proxy SetUserProxy gave, which status shows in place of the saved Url in system mode. NULL clears it
 void set_user_proxy_url(const char *url);
 // where this run is with the signed-in user's proxy. none when it does not take one
 typedef enum {

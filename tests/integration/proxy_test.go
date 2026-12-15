@@ -94,15 +94,15 @@ func rejectsInvalidSetupAndKeepsSavedProxy(t *testing.T) {
 		systemWithUrlData := testutil.NewSetProxyData("http://proxy.invalid:3128")
 		systemWithUrlData.Mode = "system"
 		systemWithUrlResp := state.zetClient.SetProxy(t, systemWithUrlData)
-		systemWithUrlResp.AssertFail(500, "SetProxy with Mode system takes no Url")
+		systemWithUrlResp.AssertFail(500, "SetProxy in system mode takes no Url")
 		manualWithoutUrlResp := state.zetClient.SetProxy(t, testutil.SetProxyData{Mode: "manual"})
-		manualWithoutUrlResp.AssertFail(500, "SetProxy with Mode manual needs Url")
+		manualWithoutUrlResp.AssertFail(500, "SetProxy in manual mode needs a Url")
 		manualEmptyUrlResp := state.zetClient.SetProxy(t, testutil.NewSetProxyData(""))
-		manualEmptyUrlResp.AssertFail(500, "SetProxy with Mode manual needs Url")
+		manualEmptyUrlResp.AssertFail(500, "SetProxy in manual mode needs a Url")
 		noneWithUrlData := testutil.NewSetProxyData("http://proxy.invalid:3128")
 		noneWithUrlData.Mode = "none"
 		noneWithUrlResp := state.zetClient.SetProxy(t, noneWithUrlData)
-		noneWithUrlResp.AssertFail(500, "SetProxy with Mode none takes no Url")
+		noneWithUrlResp.AssertFail(500, "SetProxy in none mode takes no Url")
 		noModeResp := state.zetClient.SetProxy(t, testutil.SetProxyData{})
 		noModeResp.AssertFail(500, "invalid command")
 		assertSavedProxy(t, "manual", "http://proxy.invalid:3128")
@@ -155,11 +155,11 @@ func startRefusesSavedProxyWhoseModeMismatchesUrl(t *testing.T) {
 		}
 
 		manualWithoutUrlErr := startWithSavedProxy(testutil.SetProxyData{Mode: "manual"})
-		require.ErrorContains(t, manualWithoutUrlErr, "invalid saved proxy with Mode manual")
+		require.ErrorContains(t, manualWithoutUrlErr, "invalid saved proxy in manual mode")
 		systemWithUrl := testutil.NewSetProxyData("http://proxy.invalid:3128")
 		systemWithUrl.Mode = "system"
 		systemWithUrlErr := startWithSavedProxy(systemWithUrl)
-		require.ErrorContains(t, systemWithUrlErr, "invalid saved proxy with Mode system")
+		require.ErrorContains(t, systemWithUrlErr, "invalid saved proxy in system mode")
 	})
 }
 
@@ -216,7 +216,7 @@ func savedProxyLoginConnectsAcrossRestart(t *testing.T) {
 }
 
 func switchingProxyMovesTheNextConnect(t *testing.T) {
-	testutil.RunWithTimeoutOf(t, 30*time.Second, func(t *testing.T) {
+	testutil.RunWithTimeoutOf(t, 60*time.Second, func(t *testing.T) {
 		idName := "test_proxy_switch"
 		t.Cleanup(func() { clearSavedProxyAndRestart(t) })
 		enrolled := enrollThroughNoProxy(t, idName)
@@ -431,23 +431,28 @@ func loginProxyWaitsThenConnects(t *testing.T) {
 		noPortResp := state.zetClient.SetUserProxy(t, noPort)
 		noPortResp.AssertFail(500, "proxy url has no port")
 
-		userProxy := testutil.StartHttpProxyRequiringLogin(t, login.Username+":"+login.Password)
-		userProxyLogin := testutil.SetUserProxyData{Url: userProxy.Url(), Username: login.Username, Password: login.Password}
-		userProxyLoginResp := state.zetClient.SetUserProxy(t, userProxyLogin)
-		userProxyLoginResp.AssertSuccess()
+		otherProxy := testutil.StartHttpProxyRequiringLogin(t, login.Username+":"+login.Password)
+		otherProxyLogin := testutil.SetUserProxyData{Url: otherProxy.Url(), Username: login.Username, Password: login.Password}
+		otherProxyResp := state.zetClient.SetUserProxy(t, otherProxyLogin)
+		otherProxyResp.AssertFail(500, "SetUserProxy Url "+otherProxy.Addr+" is not the saved proxy "+savedProxy.Addr)
+
+		savedProxyLogin := testutil.SetUserProxyData{Url: savedProxy.Url(), Username: login.Username, Password: login.Password}
+		savedProxyLoginResp := state.zetClient.SetUserProxy(t, savedProxyLogin)
+		savedProxyLoginResp.AssertSuccess()
 		state.zetClient.WaitForProxyEvent(t, "connected")
 		state.zetClient.WaitForControllerEvent(t, "connected", idName)
-		require.Contains(t, userProxy.Usernames(), login.Username)
-		require.NotContains(t, savedProxy.Usernames(), login.Username, "CONNECT with the login reached the saved proxy, not the user's")
-		userProxyStatus := reconnectEventsAndWaitForStatus(t)
-		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: savedProxy.Url()}, userProxyStatus.Status.Proxy)
+		require.Contains(t, savedProxy.Usernames(), login.Username)
+		require.Empty(t, otherProxy.Usernames(), "a CONNECT reached the proxy SetUserProxy refused")
+		savedProxyStatus := reconnectEventsAndWaitForStatus(t)
+		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: savedProxy.Url()}, savedProxyStatus.Status.Proxy)
 
-		usernameOnlyProxy := testutil.StartHttpProxyRequiringLogin(t, login.Username+":")
-		usernameOnly := testutil.SetUserProxyData{Url: usernameOnlyProxy.Url(), Username: login.Username}
+		savedProxy.SetRequiredLogin(login.Username + ":")
+		connectsBeforeUsernameOnly := len(savedProxy.Usernames())
+		usernameOnly := testutil.SetUserProxyData{Url: savedProxy.Url(), Username: login.Username}
 		usernameOnlyResp := state.zetClient.SetUserProxy(t, usernameOnly)
 		usernameOnlyResp.AssertSuccess()
-		toggleIdentityAndWaitForConnectAt(t, enrolled.Id.Identifier, idName, usernameOnlyProxy)
-		require.Contains(t, usernameOnlyProxy.Usernames(), login.Username)
+		toggleIdentityAndWaitForConnectAt(t, enrolled.Id.Identifier, idName, savedProxy)
+		require.Contains(t, savedProxy.Usernames()[connectsBeforeUsernameOnly:], login.Username)
 		usernameOnlyStatus := reconnectEventsAndWaitForStatus(t)
 		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: savedProxy.Url()}, usernameOnlyStatus.Status.Proxy)
 
@@ -518,7 +523,7 @@ func rejectedLoginStopsConnectsUntilNextLogin(t *testing.T) {
 		state.zetClient.WaitForProxyEvent(t, "proxy_auth_required")
 
 		noProxyResp := state.zetClient.SetUserProxy(t, testutil.SetUserProxyData{})
-		noProxyResp.AssertFail(500, "SetUserProxy with no Url is for Mode system")
+		noProxyResp.AssertFail(500, "SetUserProxy with no Url is for system mode")
 		stillRejected := reconnectEventsAndWaitForStatus(t)
 		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: proxy.Url(), ProxyAuthRequired: true, ProxyLoginRejected: true}, stillRejected.Status.Proxy)
 

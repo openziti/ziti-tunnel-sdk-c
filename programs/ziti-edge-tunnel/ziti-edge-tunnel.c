@@ -613,6 +613,19 @@ static void wait_for_proxy_login(void) {
     send_proxy_event(event_proxy_auth_required, NULL);
 }
 
+// a saved proxy that answers 407 waits for the next user's login, in drop_rejected_proxy
+static void connect_through_saved_proxy(void) {
+    proxy_endpoint endpoint;
+    char proxy_err[256];
+    if (parse_proxy_url(get_saved_proxy_url(), &endpoint, proxy_err, sizeof(proxy_err)) != 0) {
+        ZITI_LOG(ERROR, "invalid saved proxy, waiting for SetUserProxy: %s", proxy_err);
+        wait_for_proxy_login();
+        return;
+    }
+    set_user_proxy_url(NULL);
+    connect_through_proxy(&endpoint);
+}
+
 static void drop_rejected_proxy(const proxy_endpoint *proxy) {
     if (!proxy->has_auth) {
         wait_for_proxy_login();
@@ -1602,7 +1615,7 @@ static int install_saved_proxy_connector() {
         set_proxy_state(proxy_state_waiting_for_system_proxy);
         mark_active_identities_not_loaded();
     } else {
-        ZITI_LOG(ERROR, "invalid saved proxy with Mode %s: Mode manual needs a Url, and Mode system takes none",
+        ZITI_LOG(ERROR, "invalid saved proxy in %s mode: manual mode needs a Url, and system mode takes none",
                  proxy_modes.name(mode));
         return -1;
     }
@@ -3770,7 +3783,8 @@ static CommandLine set_user_proxy_cmd = make_command("set_user_proxy",
                                                      "Give the signed-in user's proxy and login, or nothing to connect with no proxy",
                                                      "[-x <url> [-u <username> [-p <password>]]]",
                                                      "\t-x|--proxy type://hostname_or_ip:port\tthe user's proxy, required with --username."
-                                                     " with no option in Mode system, the user's identities connect with no proxy\n"
+                                                     " in manual mode it must be the saved proxy."
+                                                     " with no option in system mode, the user's identities connect with no proxy\n"
                                                      "\t-u|--username\tproxy username, given with --proxy\n"
                                                      "\t-p|--password\tproxy password, given with --username\n"
                                                      "\tkept in memory until the next start, or on Windows until that user signs out or leaves the console\n",
@@ -3900,11 +3914,10 @@ static void drop_user_proxy_of_session_function(uv_loop_t *loop, void *ctx) {
     }
     ZITI_LOG(INFO, "Windows session %u ended, dropping the proxy login sent with SetUserProxy", session_id);
     has_user_proxy_sender = false;
-    // a manual proxy gets a login only after it answered 407
     if (get_saved_proxy_mode() == proxy_mode_system) {
         wait_for_system_proxy();
     } else {
-        wait_for_proxy_login();
+        connect_through_saved_proxy();
     }
 }
 

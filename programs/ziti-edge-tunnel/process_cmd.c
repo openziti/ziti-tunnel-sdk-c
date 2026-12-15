@@ -570,6 +570,20 @@ static const char *parse_user_proxy(const tunnel_set_user_proxy *req, proxy_endp
     return NULL;
 }
 
+// in manual mode the user can change the proxy login, but not the proxy
+static const char *refuse_proxy_other_than_saved(const proxy_endpoint *endpoint, char *err, size_t err_len) {
+    proxy_endpoint saved;
+    if (parse_proxy_url(get_saved_proxy_url(), &saved, err, err_len) != 0) {
+        return err;
+    }
+    if (strcasecmp(endpoint->host, saved.host) != 0 || strcmp(endpoint->port, saved.port) != 0) {
+        snprintf(err, err_len, "SetUserProxy Url %s:%s is not the saved proxy %s:%s: in manual mode the tunneler "
+                               "connects only through the saved proxy", endpoint->host, endpoint->port, saved.host, saved.port);
+        return err;
+    }
+    return NULL;
+}
+
 bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void *ctx) {
     char dynamic_err[1024];
     tunnel_result result = {
@@ -671,15 +685,15 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
                 req.mode == proxy_mode_Unknown) {
                 result.error = "invalid command";
             } else if (req.mode != proxy_mode_manual && req.url != NULL) {
-                snprintf(dynamic_err, sizeof(dynamic_err), "SetProxy with Mode %s takes no Url", proxy_modes.name(req.mode));
+                snprintf(dynamic_err, sizeof(dynamic_err), "SetProxy in %s mode takes no Url", proxy_modes.name(req.mode));
                 result.error = dynamic_err;
             } else if (req.mode == proxy_mode_manual && (req.url == NULL || req.url[0] == '\0')) {
-                result.error = "SetProxy with Mode manual needs Url";
+                result.error = "SetProxy in manual mode needs a Url";
             } else if (req.url != NULL &&
                        parse_proxy_url(req.url, &endpoint, dynamic_err, sizeof(dynamic_err)) != 0) {
                 result.error = dynamic_err;
             } else {
-                // Mode none removes the saved proxy
+                // none mode removes the saved proxy
                 proxy_mode saved_mode = req.mode;
                 if (req.mode == proxy_mode_none) {
                     saved_mode = proxy_mode_Unknown;
@@ -709,9 +723,9 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
                         when = "applies now";
                     }
                     if (saved_mode == proxy_mode_manual) {
-                        ZITI_LOG(INFO, "SetProxy Mode manual %s:%s %s", endpoint.host, endpoint.port, when);
+                        ZITI_LOG(INFO, "SetProxy manual mode %s:%s %s", endpoint.host, endpoint.port, when);
                     } else {
-                        ZITI_LOG(INFO, "SetProxy Mode %s %s", proxy_modes.name(req.mode), when);
+                        ZITI_LOG(INFO, "SetProxy %s mode %s", proxy_modes.name(req.mode), when);
                     }
                     result.success = true;
                     result.code = IPC_SUCCESS;
@@ -737,13 +751,16 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
                 result.error = "invalid command";
             } else if (req.url == NULL && req.username == NULL && req.password == NULL) {
                 if (get_saved_proxy_mode() == proxy_mode_manual) {
-                    result.error = "SetUserProxy with no Url is for Mode system: Mode manual connects only through the saved proxy";
+                    result.error = "SetUserProxy with no Url is for system mode: in manual mode the tunneler connects only through the saved proxy";
                 } else {
                     connect_without_proxy();
                     result.success = true;
                     result.code = IPC_SUCCESS;
                 }
             } else if ((refused = parse_user_proxy(&req, &endpoint, dynamic_err, sizeof(dynamic_err))) != NULL) {
+                result.error = (char *) refused;
+            } else if (get_saved_proxy_mode() == proxy_mode_manual &&
+                       (refused = refuse_proxy_other_than_saved(&endpoint, dynamic_err, sizeof(dynamic_err))) != NULL) {
                 result.error = (char *) refused;
             } else {
                 set_user_proxy_url(req.url);
