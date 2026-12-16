@@ -1104,10 +1104,14 @@ static char *url_with_scheme_and_masked_password(const char *url) {
 }
 
 proxy_info *get_proxy_status() {
-    if (saved_proxy.Mode == proxy_mode_Unknown) {
+    if (saved_proxy.Mode == proxy_mode_Unknown && proxy_override_url == NULL) {
         return NULL;
     }
     status_proxy = saved_proxy;
+    if (status_proxy.Mode == proxy_mode_Unknown) {
+        // -x or HTTP_PROXY with no saved proxy
+        status_proxy.Mode = proxy_mode_manual;
+    }
     const char *url = saved_proxy.Url;
     if (proxy_override_url != NULL) {
         url = proxy_override_url;

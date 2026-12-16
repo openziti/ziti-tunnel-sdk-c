@@ -360,6 +360,8 @@ func overridesRefuseProxyCommands(t *testing.T) {
 		require.NoError(t, state.zetClient.Restart(), "restart with -x and nothing saved\n%s", state.zetClient.LogPath())
 		state.zetClient.WaitForControllerEvent(t, "connected", idName)
 		require.NotEmpty(t, nothingSavedProxy.Usernames(), "no CONNECT reached the -x proxy with nothing saved")
+		nothingSavedStatus := reconnectEventsAndWaitForStatus(t)
+		require.Equal(t, &testutil.ProxyInfo{Mode: "manual", Url: nothingSavedProxy.Url()}, nothingSavedStatus.Status.Proxy)
 		nothingSavedResp := state.zetClient.SetProxy(t, testutil.NewSetProxyData("http://proxy.invalid:3128"))
 		nothingSavedResp.AssertFail(500, "the proxy is set with -x when ZET starts: SetProxy cannot change it")
 		state.zetClient.ExtraArgs = args
