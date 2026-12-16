@@ -54,7 +54,9 @@ type ZET struct {
 	TlsuvDebug int
 	// Env entries (KEY=VALUE) appended to the parent environment for the ZET process.
 	Env []string
-	// ExtraArgs are appended to the "run" command line after the standard flags
+	// Subcommand is the run command ziti-edge-tunnel starts with: "run" when empty, or e.g. "run-intercept"
+	Subcommand string
+	// ExtraArgs are appended to the run command line after the standard flags
 	// (e.g. []string{"-r", "1"} to shorten the controller-refresh interval).
 	ExtraArgs []string
 	// DetachSession, if true, starts the process in its own session/process
@@ -81,7 +83,7 @@ type ZET struct {
 	*EventClient
 }
 
-// StartZET spawns ziti-edge-tunnel in "run" mode with identityDir as its -I sandbox.
+// StartZET spawns ziti-edge-tunnel in "run" mode (or Subcommand) with identityDir as its -I sandbox.
 // Returns once the IPC command pipe is dialable, or an error if ZET dies / the deadline expires.
 // Fails fast if something is already bound to this instance's IPC pipe.
 func (z *ZET) Start() error {
@@ -103,7 +105,11 @@ func (z *ZET) Start() error {
 		_ = os.Remove(cmdPipe)
 		_ = os.Remove(eventPipe)
 	}
-	args := []string{"run", "-I", identityDir, "-v", strconv.Itoa(z.Verbosity)}
+	subcommand := z.Subcommand
+	if subcommand == "" {
+		subcommand = "run"
+	}
+	args := []string{subcommand, "-I", identityDir, "-v", strconv.Itoa(z.Verbosity)}
 	if z.Discriminator != "" {
 		args = append(args, "-P", z.Discriminator)
 	}
@@ -250,6 +256,19 @@ func (z *ZET) ProbeVersion() error {
 // Multi-tunnel works on every OS when ZET >= 1.17.0. Requires version set by ProbeVersion.
 func (z *ZET) SupportsMultiTunnel() bool {
 	return z.Major > 1 || (z.Major == 1 && z.Minor >= 17)
+}
+
+// RequireCommand skips the test unless this ZET's help lists command. A version check can't gate a command that is
+// newer than the last tag: a dev build reports that tag's version.
+func (z *ZET) RequireCommand(t *testing.T, command string, reason string) {
+	t.Helper()
+	out, _ := exec.Command(z.BinPath, "help").CombinedOutput()
+	for _, line := range strings.Split(string(out), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == command {
+			return
+		}
+	}
+	t.Skipf("needs ZET with the %s command (%s); ZET is %s", command, reason, z.Version)
 }
 
 // RequireMinimumVersion needs the version set by ProbeVersion.

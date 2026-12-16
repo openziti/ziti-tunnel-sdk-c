@@ -44,8 +44,8 @@ static const char* CFG_INTERCEPT_V1 = "intercept.v1";
 static const char* CFG_HOST_V1 = "host.v1";
 static const char* CFG_ZITI_TUNNELER_CLIENT_V1 = "ziti-tunneler-client.v1";
 static tunnel_status tnl_status = {0};
-// the intercept-only choice saved in config.json. tnl_status.InterceptOnly is the mode in effect, which -O and
-// run-host override without saving
+// the intercept-only choice saved in config.json. tnl_status.InterceptOnly is the mode in effect, which
+// run-host and run-intercept override without saving
 static bool saved_intercept_only = false;
 extern char *config_dir;
 
