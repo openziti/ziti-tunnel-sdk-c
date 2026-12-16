@@ -23,13 +23,15 @@ value, so builders that need this overlay keep a copy in their own `vcpkg-overla
 
 ## How it was created
 
-Starting from the upstream port in microsoft/vcpkg (`ports/protobuf-c`, protobuf-c 1.5.2 at baseline
-`a2f9862da6d88040a8537fb9b8cb24deaa9a196b`):
+Starting from the upstream port in microsoft/vcpkg (`ports/protobuf-c`, protobuf-c 1.5.2 port-version 1 at baseline
+`073bab5797dc022fbf13afb6293053b541f68afb`):
 
-- `vcpkg.json`: moved `protobuf` from the top-level `dependencies` into the `tools` feature's dependencies.
+- `vcpkg.json`: removed `protobuf` from the top-level `dependencies`. The `tools` feature already depends on
+  `protobuf[libprotoc]` upstream, so that's left as is.
 - `portfile.cmake`: unchanged, except it applies `runtime-only.patch` instead of upstream's
   `fix-dependency-protobuf.patch`.
-- `fix-crt-linkage.patch`: copied unchanged from upstream.
+- `fix-crt-linkage.patch`, `fix-protobuf-34.patch`: copied unchanged from upstream. `fix-protobuf-34.patch` only
+  touches `protoc-gen-c` sources, so it only matters when the `tools` feature is built.
 - `runtime-only.patch`: replaces `fix-dependency-protobuf.patch`. It moves `option(BUILD_PROTOC ...)` above the
   dependency lookups in `build-cmake/CMakeLists.txt`, and wraps `find_package(Protobuf ...)`, `find_package(absl ...)`
   and the abseil/utf8_range link setup in `if(BUILD_PROTOC)`. Inside that block `find_package(Protobuf CONFIG)` is
@@ -47,8 +49,9 @@ git -C "$VCPKG_ROOT" diff <old-baseline> <new-baseline> -- ports/protobuf-c
 If nothing changed, there's nothing to do. Otherwise:
 
 1. Copy the new upstream `portfile.cmake`, `vcpkg.json` and patches over this port, then reapply the changes listed
-   above. `vcpkg.json` needs `protobuf` moved under `tools`, and `portfile.cmake` needs `runtime-only.patch` in place
-   of `fix-dependency-protobuf.patch`. Upstream may have changed or dropped `fix-dependency-protobuf.patch`; check
+   above. `vcpkg.json` needs `protobuf` removed from the top-level `dependencies` (and added to `tools` if upstream
+   no longer lists it there), and `portfile.cmake` needs `runtime-only.patch` in place of
+   `fix-dependency-protobuf.patch`. Upstream may have changed or dropped `fix-dependency-protobuf.patch`; check
    whether `runtime-only.patch` still makes it unnecessary.
 2. If the protobuf-c version changed, regenerate `runtime-only.patch` against the new source. Apply upstream's other
    patches first (currently `fix-crt-linkage.patch`), because vcpkg applies the patches in the order they're listed:
