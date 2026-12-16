@@ -35,7 +35,7 @@ func TestSetProxy(t *testing.T) {
 	t.Run("rejectsInvalidSetupAndKeepsSavedProxy", rejectsInvalidSetupAndKeepsSavedProxy)
 	t.Run("cliSavesAndRemovesSavedProxy", cliSavesAndRemovesSavedProxy)
 	t.Run("startRefusesSavedProxyWhoseModeMismatchesUrl", startRefusesSavedProxyWhoseModeMismatchesUrl)
-	t.Run("savedProxyWithoutLoginConnectsAtStart", savedProxyWithoutLoginConnectsAtStart)
+	t.Run("savedProxyWithNoSchemeOrLoginConnectsAsHttp", savedProxyWithNoSchemeOrLoginConnectsAsHttp)
 	t.Run("savedProxyLoginConnectsAcrossRestart", savedProxyLoginConnectsAcrossRestart)
 	t.Run("switchingProxyMovesTheNextConnect", switchingProxyMovesTheNextConnect)
 	t.Run("savedLoginRejectedMidSessionWaitsForNewLogin", savedLoginRejectedMidSessionWaitsForNewLogin)
@@ -163,13 +163,13 @@ func startRefusesSavedProxyWhoseModeMismatchesUrl(t *testing.T) {
 	})
 }
 
-func savedProxyWithoutLoginConnectsAtStart(t *testing.T) {
+func savedProxyWithNoSchemeOrLoginConnectsAsHttp(t *testing.T) {
 	testutil.RunWithTimeoutOf(t, 30*time.Second, func(t *testing.T) {
 		idName := "test_user_proxy_no_login"
 		t.Cleanup(func() { clearSavedProxyAndRestart(t) })
 		enrollThroughNoProxy(t, idName)
 		proxy := testutil.StartHttpProxy(t)
-		saveProxy(t, proxy.Url())
+		saveProxy(t, proxy.Addr)
 
 		require.NoError(t, state.zetClient.Restart(), "restart %s\n%s", state.zetClient.Discriminator, state.zetClient.LogPath())
 
