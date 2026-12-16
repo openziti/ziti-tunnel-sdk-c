@@ -1077,22 +1077,30 @@ bool waits_for_user_proxy() {
            current_proxy_state == proxy_state_login_rejected;
 }
 
-// status goes to every IPC client, so it shows the Url with its password masked
-static char *url_with_masked_password(const char *url) {
+// status goes to every IPC client, so it shows the Url with its password masked.
+// It also adds the http scheme parse_proxy_url reads into a url with none, like an HTTP_PROXY of host:port.
+static char *url_with_scheme_and_masked_password(const char *url) {
     struct tlsuv_url_s parsed;
     if (tlsuv_parse_url(&parsed, url) != 0) {
         ZITI_LOG(WARN, "status shows no proxy Url: tlsuv could not parse the proxy url");
         return NULL;
     }
-    if (parsed.password_len == 0) {
-        return strdup(url);
+    const char *scheme = "";
+    if (parsed.scheme == NULL) {
+        scheme = "http://";
     }
-    size_t head_len = parsed.password - url;
-    const char *tail = parsed.password + parsed.password_len;
-    size_t size = head_len + strlen("****") + strlen(tail) + 1;
-    char *masked = malloc(size);
-    snprintf(masked, size, "%.*s****%s", (int)head_len, url, tail);
-    return masked;
+    size_t head_len = strlen(url);
+    const char *mask = "";
+    const char *tail = "";
+    if (parsed.password_len > 0) {
+        head_len = parsed.password - url;
+        mask = "****";
+        tail = parsed.password + parsed.password_len;
+    }
+    size_t size = strlen(scheme) + head_len + strlen(mask) + strlen(tail) + 1;
+    char *status_url = malloc(size);
+    snprintf(status_url, size, "%s%.*s%s%s", scheme, (int)head_len, url, mask, tail);
+    return status_url;
 }
 
 proxy_info *get_proxy_status() {
@@ -1112,7 +1120,7 @@ proxy_info *get_proxy_status() {
     free(status_proxy_url);
     status_proxy_url = NULL;
     if (url != NULL) {
-        status_proxy_url = url_with_masked_password(url);
+        status_proxy_url = url_with_scheme_and_masked_password(url);
     }
     status_proxy.Url = status_proxy_url;
     status_waiting_for_system_proxy = current_proxy_state == proxy_state_waiting_for_system_proxy;
