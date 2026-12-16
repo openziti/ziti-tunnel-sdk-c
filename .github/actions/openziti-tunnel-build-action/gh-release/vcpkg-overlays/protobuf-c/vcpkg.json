@@ -1,8 +1,10 @@
 {
   "name": "protobuf-c",
   "version-semver": "1.5.2",
+  "port-version": 1,
   "description": "This is protobuf-c, a C implementation of the Google Protocol Buffers data serialization format.",
   "homepage": "https://github.com/protobuf-c/protobuf-c",
+  "license": "BSD-2-Clause",
   "$comment": "same as the upstream vcpkg port, except protobuf is only a dependency of the 'tools' feature. the runtime library doesn't need it, and protobuf pulls in abseil, which doesn't build with older compilers",
   "dependencies": [
     {
@@ -29,8 +31,14 @@
     "tools": {
       "description": "Build tools (protoc-gen-c).",
       "supports": "!uwp",
+      "license": "BSD-2-Clause AND BSD-3-Clause",
       "dependencies": [
-        "protobuf"
+        {
+          "name": "protobuf",
+          "features": [
+            "libprotoc"
+          ]
+        }
       ]
     }
   }
