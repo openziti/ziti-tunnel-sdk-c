@@ -54,7 +54,9 @@ type ZET struct {
 	TlsuvDebug int
 	// Env entries (KEY=VALUE) appended to the parent environment for the ZET process.
 	Env []string
-	// ExtraArgs are appended to the "run" command line after the standard flags
+	// Subcommand is the run command ziti-edge-tunnel starts with: "run" when empty, or e.g. "run-intercept"
+	Subcommand string
+	// ExtraArgs are appended to the run command line after the standard flags
 	// (e.g. []string{"-r", "1"} to shorten the controller-refresh interval).
 	ExtraArgs []string
 	// DetachSession, if true, starts the process in its own session/process
@@ -81,7 +83,7 @@ type ZET struct {
 	*EventClient
 }
 
-// StartZET spawns ziti-edge-tunnel in "run" mode with identityDir as its -I sandbox.
+// StartZET spawns ziti-edge-tunnel in "run" mode (or Subcommand) with identityDir as its -I sandbox.
 // Returns once the IPC command pipe is dialable, or an error if ZET dies / the deadline expires.
 // Fails fast if something is already bound to this instance's IPC pipe.
 func (z *ZET) Start() error {
@@ -103,7 +105,11 @@ func (z *ZET) Start() error {
 		_ = os.Remove(cmdPipe)
 		_ = os.Remove(eventPipe)
 	}
-	args := []string{"run", "-I", identityDir, "-v", strconv.Itoa(z.Verbosity)}
+	subcommand := z.Subcommand
+	if subcommand == "" {
+		subcommand = "run"
+	}
+	args := []string{subcommand, "-I", identityDir, "-v", strconv.Itoa(z.Verbosity)}
 	if z.Discriminator != "" {
 		args = append(args, "-P", z.Discriminator)
 	}

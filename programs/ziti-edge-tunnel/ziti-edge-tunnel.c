@@ -1344,7 +1344,6 @@ static struct option run_options[] = {
         { "dns-upstream", required_argument, NULL, 'u'},
         { "proxy", required_argument, NULL, 'x' },
         { "l2", no_argument, NULL, '2' },
-        { "intercept-only", no_argument, NULL, 'O' },
 #ifdef ENABLE_PCAP
         { "pcap-iface", required_argument, NULL, 'N' },
 #endif
@@ -1366,9 +1365,13 @@ static struct option run_host_options[] = {
 #define DEFAULT_DNS_CIDR "100.64.0.1/10"
 #endif
 static const char* dns_upstream = NULL;
-static bool host_only = false;
-// -O: intercept-only for this run, not saved, and not switched off over IPC
-static bool intercept_only_flag = false;
+// run-host only hosts and run-intercept never hosts, for the whole run. run follows the saved choice, which IPC
+// set_intercept_only switches
+static enum {
+    RUN_MODE_DEFAULT,
+    RUN_MODE_HOST,
+    RUN_MODE_INTERCEPT,
+} run_mode = RUN_MODE_DEFAULT;
 
 #include "tlsuv/http.h"
 
@@ -1430,7 +1433,7 @@ static int run_opts(int argc, char *argv[]) {
 #else
 #define PCAP_SHORT_OPTS ""
 #endif
-    while ((c = getopt_long(argc, argv, "i:I:v:r:d:u:x:2O"PCAP_SHORT_OPTS""DIVERTER_SHORT_OPTS,
+    while ((c = getopt_long(argc, argv, "i:I:v:r:d:u:x:2"PCAP_SHORT_OPTS""DIVERTER_SHORT_OPTS,
                             run_options, &option_index)) != -1) {
         switch (c) {
 #if __linux__
@@ -1487,9 +1490,6 @@ static int run_opts(int argc, char *argv[]) {
                 break;
             case '2':
                 l2_tunnel = true;
-                break;
-            case 'O':
-                intercept_only_flag = true;
                 break;
 #ifdef ENABLE_PCAP
             case 'N':
@@ -1579,8 +1579,14 @@ static int run_host_opts(int argc, char *argv[]) {
     fprintf(stderr, "About to run tunnel service that hosts services... %s\n", main_cmd.name);
     ziti_set_app_info("ziti-edge-tunnel", ziti_tunneler_version());
 
-    host_only = true;
+    run_mode = RUN_MODE_HOST;
     return optind;
+}
+
+static int run_intercept_opts(int argc, char *argv[]) {
+    int rc = run_opts(argc, argv);
+    run_mode = RUN_MODE_INTERCEPT;
+    return rc;
 }
 
 void dns_set_miss_status(int status) {
@@ -1899,12 +1905,22 @@ static void run(int argc, char *argv[]) {
     if (l2_tunnel) {
         set_l2_enabled(l2_tunnel);
     }
-    // -O holds intercept-only for this run; without it the saved choice applies. run-host only hosts, and keeps the
-    // saved choice for a run that shares its config dir
-    if (is_host_only() && get_saved_intercept_only()) {
-        ZITI_LOG(WARN, "run-host ignores the saved intercept-only");
+    // run-host and run-intercept fix the mode for the run, and keep the saved choice for a run that shares the
+    // config dir
+    switch (run_mode) {
+        case RUN_MODE_HOST:
+            if (get_saved_intercept_only()) {
+                ZITI_LOG(WARN, "run-host ignores the saved intercept-only");
+            }
+            set_intercept_only(false);
+            break;
+        case RUN_MODE_INTERCEPT:
+            set_intercept_only(true);
+            break;
+        default:
+            set_intercept_only(get_saved_intercept_only());
+            break;
     }
-    set_intercept_only(!is_host_only() && (intercept_only_flag || get_saved_intercept_only()));
 #ifdef ENABLE_PCAP
     if (pcap_iface) {
         set_pcap_ifname(pcap_iface);
@@ -3376,30 +3392,34 @@ static CommandLine enroll_cmd = make_command(
 #define PCAP_OPTS_DETAIL ""
 #endif
 
+#define RUN_OPTS_SUMMARY "-i <id.file> [-r N] [-v N] [-d|--dns-ip-range N.N.N.N/N] " DIVERTER_OPTS_SUMMARY "[-u|--dns-upstream N.N.N.N] [-P|--pipe <name>]\n"
+#define RUN_OPTS_DETAIL \
+        "\t-i|--identity <identity>\trun with provided identity file (required)\n" \
+        "\t-I|--identity-dir <dir>\tload identities from provided directory\n" \
+        "\t-x|--proxy type://[username[:password]@]hostname_or_ip:port\tproxy to use when" \
+        " connecting to OpenZiti controller and edge routers. 'http' is currently the only supported type.\n" \
+        "\t-2|--l2\tenable layer 2 services\n" \
+        PCAP_OPTS_DETAIL \
+        "\t-v|--verbose N\tset log level, higher level -- more verbose (default 3)\n" \
+        "\t-r|--refresh N\tset service polling interval in seconds (default 10)\n" \
+        "\t-d|--dns-ip-range <ip range>\tspecify CIDR block in which service DNS names" \
+        " are assigned in N.N.N.N/n format (default " DEFAULT_DNS_CIDR ")\n" \
+        DIVERTER_OPTS_DETAIL \
+        "\t-u|--dns-upstream <ip addr>\tresolver listening on 53/udp for DNS queries that do not match a Ziti service\n" \
+        "\t-P|--pipe <name>\tIPC socket discriminator suffix for running multiple ziti-edge-tunnel instances side-by-side. " \
+        "When omitted, the PID is used automatically if other instances are detected; otherwise the default socket path is used.\n"
+
 static CommandLine run_cmd = make_command("run", "run Ziti tunnel (required superuser access)",
-                                          "-i <id.file> [-r N] [-v N] [-d|--dns-ip-range N.N.N.N/N] " DIVERTER_OPTS_SUMMARY "[-u|--dns-upstream N.N.N.N] [-O|--intercept-only] [-P|--pipe <name>]\n",
-                                          "\t-i|--identity <identity>\trun with provided identity file (required)\n"
-                                          "\t-I|--identity-dir <dir>\tload identities from provided directory\n"
-                                          "\t-x|--proxy type://[username[:password]@]hostname_or_ip:port\tproxy to use when"
-                                          " connecting to OpenZiti controller and edge routers. 'http' is currently the only supported type.\n"
-                                          "\t-2|--l2\tenable layer 2 services\n"
-                                          "\t-O|--intercept-only\tintercept services, but host none for this run (not saved; overrides set_intercept_only)\n"
-                                          PCAP_OPTS_DETAIL
-                                          "\t-v|--verbose N\tset log level, higher level -- more verbose (default 3)\n"
-                                          "\t-r|--refresh N\tset service polling interval in seconds (default 10)\n"
-                                          "\t-d|--dns-ip-range <ip range>\tspecify CIDR block in which service DNS names"
-                                          " are assigned in N.N.N.N/n format (default " DEFAULT_DNS_CIDR ")\n"
-                                          DIVERTER_OPTS_DETAIL
-                                          "\t-u|--dns-upstream <ip addr>\tresolver listening on 53/udp for DNS queries that do not match a Ziti service\n"
-                                          "\t-P|--pipe <name>\tIPC socket discriminator suffix for running multiple ziti-edge-tunnel instances side-by-side. "
-                                          "When omitted, the PID is used automatically if other instances are detected; otherwise the default socket path is used.\n",
-                                          run_opts, run);
+                                          RUN_OPTS_SUMMARY, RUN_OPTS_DETAIL, run_opts, run);
+static CommandLine run_intercept_cmd = make_command("run-intercept",
+                                          "run Ziti tunnel to intercept services, but host none (required superuser access)",
+                                          RUN_OPTS_SUMMARY, RUN_OPTS_DETAIL, run_intercept_opts, run);
 static CommandLine run_host_cmd = make_command("run-host", "run Ziti tunnel to host services",
                                           "-i <id.file> [-r N] [-v N] [-P|--pipe <name>]",
                                           "\t-i|--identity <identity>\trun with provided identity file (required)\n"
                                           "\t-I|--identity-dir <dir>\tload identities from provided directory\n"
                                           "\t-x|--proxy type://[username[:password]@]hostname_or_ip:port\tproxy to use when"
-                                          " connecting to OpenZiti controller and edge routers"
+                                          " connecting to OpenZiti controller and edge routers\n"
                                           "\t-v|--verbose N\tset log level, higher level -- more verbose (default 3)\n"
                                           "\t-r|--refresh N\tset service polling interval in seconds (default 10)\n"
                                           "\t-P|--pipe <name>\tIPC socket discriminator suffix for running multiple ziti-edge-tunnel instances side-by-side. "
@@ -3448,8 +3468,8 @@ static CommandLine set_log_level_cmd = make_command("set_log_level", "Set log le
                                                     "\t-l|--loglevel\tlog level of the tunneler\n", set_log_level_opts, send_message_to_tunnel_fn);
 static CommandLine set_intercept_only_cmd = make_command("set_intercept_only", "Stop or resume hosting services, and keep intercepting", "on | off",
                                                     "\ton\tintercept services, but host none\n"
-                                                    "\toff\thost the services the identities may bind again. refused when run with -O\n"
-                                                    "\tthe choice is saved across restarts\n",
+                                                    "\toff\thost the services the identities may bind again. refused in run-intercept mode\n"
+                                                    "\tthe choice is saved across restarts of run. run-host and run-intercept ignore it\n",
                                                     set_intercept_only_opts, send_message_to_tunnel_fn);
 static CommandLine update_tun_ip_cmd = make_command("update_tun_ip", "Update tun ip of the tunneler", "[-t <tunip>] [-p <prefixlength>] [-d <AddDNS>]",
                                                     "\t-t|--tunip\ttun ipv4 of the tunneler\n"
@@ -3485,6 +3505,7 @@ static CommandLine *main_cmds[] = {
         &enroll_cmd,
         &run_cmd,
         &run_host_cmd,
+        &run_intercept_cmd,
         &on_off_id_cmd,
         &enable_id_cmd,
         &dump_cmd,
@@ -3688,7 +3709,7 @@ static void move_config_from_previous_windows_backup(uv_loop_t *loop) {
 #endif
 
 static bool is_host_only() {
-    return host_only;
+    return run_mode == RUN_MODE_HOST;
 }
 
 static bool is_intercept_only() {
@@ -3696,12 +3717,15 @@ static bool is_intercept_only() {
 }
 
 const char *switch_intercept_only(bool on) {
-    if (is_host_only()) {
-        // off is already in effect. the saved choice is left for a run that shares the config dir
-        return on ? "intercept-only is not available in run-host mode" : NULL;
-    }
-    if (!on && intercept_only_flag) {
-        return "intercept-only is set by -O: restart without -O to host again";
+    // run-host and run-intercept accept what is already in effect, and leave the saved choice for a run that
+    // shares the config dir
+    switch (run_mode) {
+        case RUN_MODE_HOST:
+            return on ? "intercept-only is not available in run-host mode" : NULL;
+        case RUN_MODE_INTERCEPT:
+            return on ? NULL : "hosting is not available in run-intercept mode";
+        default:
+            break;
     }
     set_saved_intercept_only(on);
     if (on == is_intercept_only()) {
