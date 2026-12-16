@@ -258,6 +258,19 @@ func (z *ZET) SupportsMultiTunnel() bool {
 	return z.Major > 1 || (z.Major == 1 && z.Minor >= 17)
 }
 
+// RequireCommand skips the test unless this ZET's help lists command. A version check can't gate a command that is
+// newer than the last tag: a dev build reports that tag's version.
+func (z *ZET) RequireCommand(t *testing.T, command string, reason string) {
+	t.Helper()
+	out, _ := exec.Command(z.BinPath, "help").CombinedOutput()
+	for _, line := range strings.Split(string(out), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == command {
+			return
+		}
+	}
+	t.Skipf("needs ZET with the %s command (%s); ZET is %s", command, reason, z.Version)
+}
+
 // RequireMinimumVersion needs the version set by ProbeVersion.
 func (z *ZET) RequireMinimumVersion(t *testing.T, version string, reason string) {
 	t.Helper()

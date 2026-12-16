@@ -118,7 +118,7 @@ func interceptOnlySavedAcrossRestart(t *testing.T) {
 
 // run-intercept holds intercept-only for the run and leaves the saved choice alone, so a plain run brings it back
 func runInterceptHoldsItForTheRun(t *testing.T) {
-	state.zetHost.RequireMinimumVersion(t, "1.23.4", "the run-intercept command")
+	state.zetHost.RequireCommand(t, "run-intercept", "intercept-only for the run")
 	testutil.RunWithTimeoutOf(t, 90*time.Second, func(t *testing.T) {
 		hostZET := state.zetHost
 		subcommand := hostZET.Subcommand
