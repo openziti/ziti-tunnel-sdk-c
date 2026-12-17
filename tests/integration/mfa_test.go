@@ -301,6 +301,7 @@ func generateMfaCodesReplacesOldSet(t *testing.T) {
 }
 
 func serviceAccessibleAfterMfa(t *testing.T) {
+	state.zetClient.RequireMinimumVersion(t, "1.22", "ziti-sdk-c GH-1170: SDK sends the TOTP token for MFA posture checks")
 	requireMultiTunnel(t)
 	skipOnOidcBeforeZiti2(t)
 	testutil.RunWithTimeoutOf(t, 60*time.Second, func(t *testing.T) {

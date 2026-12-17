@@ -561,6 +561,7 @@ func (c *extAuthContext) enrollToTokenThenCertRejected(t *testing.T) {
 }
 
 func (c *extAuthContext) enrollToCertRetryAfterRejectionCompletes(t *testing.T) {
+	c.zet.RequireMinimumVersion(t, "1.22", "a failed external auth enrollment sends one AddIdentity reply, not two")
 	testutil.RunWithTimeoutOf(t, 10*time.Second, func(t *testing.T) {
 		idName := "test_ext_auth_cert_rejected"
 

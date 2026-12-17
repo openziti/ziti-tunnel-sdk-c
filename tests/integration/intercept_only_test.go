@@ -29,15 +29,16 @@ import (
 )
 
 // TestInterceptOnly switches the hosting ZET to intercept-only and back over IPC, and checks how the mode is saved
-// and held by -O. The restarts run on zetB, which hosts; zetA keeps intercepting.
+// and held by run-intercept. The restarts run on zetB, which hosts; zetA keeps intercepting.
 //
 // Requires root/CAP_NET_ADMIN — both ZETs open TUN devices.
 func TestInterceptOnly(t *testing.T) {
 	requireMultiTunnel(t)
+	state.zetHost.RequireMinimumVersion(t, "1.23", "the intercept-only mode")
 	t.Run("switchStopsAndResumesHosting", switchStopsAndResumesHosting)
 	t.Run("rejectsMalformedPayload", rejectsMalformedInterceptOnly)
 	t.Run("savedAcrossRestart", interceptOnlySavedAcrossRestart)
-	t.Run("flagHoldsItForTheRun", interceptOnlyFlagHoldsItForTheRun)
+	t.Run("runInterceptHoldsItForTheRun", runInterceptHoldsItForTheRun)
 }
 
 func switchStopsAndResumesHosting(t *testing.T) {
@@ -115,35 +116,34 @@ func interceptOnlySavedAcrossRestart(t *testing.T) {
 	})
 }
 
-// -O holds intercept-only for the run without saving it, so removing it brings back the saved choice
-func interceptOnlyFlagHoldsItForTheRun(t *testing.T) {
+// run-intercept holds intercept-only for the run and leaves the saved choice alone, so a plain run brings it back
+func runInterceptHoldsItForTheRun(t *testing.T) {
+	state.zetHost.RequireCommand(t, "run-intercept", "intercept-only for the run")
 	testutil.RunWithTimeoutOf(t, 90*time.Second, func(t *testing.T) {
 		hostZET := state.zetHost
-		args := hostZET.ExtraArgs
+		subcommand := hostZET.Subcommand
 		t.Cleanup(func() {
-			if len(hostZET.ExtraArgs) != len(args) {
-				hostZET.ExtraArgs = args
-				require.NoError(t, hostZET.Restart(), "restart without -O\n%s", hostZET.LogFile())
+			if hostZET.Subcommand != subcommand {
+				hostZET.Subcommand = subcommand
+				require.NoError(t, hostZET.Restart(), "restart with run\n%s", hostZET.LogFile())
 			}
 			hostZET.SetInterceptOnly(t, false).AssertSuccess()
 		})
 
-		hostZET.ExtraArgs = append(append([]string{}, args...), "-O")
-		require.NoError(t, hostZET.Restart(), "restart with -O\n%s", hostZET.LogFile())
-		require.True(t, hostZET.Status(t).Data.InterceptOnly, "-O")
-		require.Equal(t, false, hostZET.ReadTunnelConfig(t)["InterceptOnly"], "-O is saved")
+		hostZET.Subcommand = "run-intercept"
+		require.NoError(t, hostZET.Restart(), "restart with run-intercept\n%s", hostZET.LogFile())
+		require.True(t, hostZET.Status(t).Data.InterceptOnly, "run-intercept")
+		require.Equal(t, false, hostZET.ReadTunnelConfig(t)["InterceptOnly"], "run-intercept is saved")
 
-		hostZET.SetInterceptOnly(t, false).AssertFail(500, "set by -O")
+		hostZET.SetInterceptOnly(t, false).AssertFail(500, "run-intercept mode")
 		require.True(t, hostZET.Status(t).Data.InterceptOnly, "a refused off changed the mode")
 
-		hostZET.SetInterceptOnly(t, true).AssertSuccess() // on is allowed, and saved
-		require.Equal(t, true, hostZET.ReadTunnelConfig(t)["InterceptOnly"], "on under -O is not saved")
+		hostZET.SetInterceptOnly(t, true).AssertSuccess() // already in effect
+		require.Equal(t, false, hostZET.ReadTunnelConfig(t)["InterceptOnly"], "on under run-intercept is saved")
 
-		hostZET.ExtraArgs = args
-		require.NoError(t, hostZET.Restart(), "restart without -O\n%s", hostZET.LogFile())
-		require.True(t, hostZET.Status(t).Data.InterceptOnly, "the saved on applies without -O")
-		hostZET.SetInterceptOnly(t, false).AssertSuccess()
-		require.False(t, hostZET.Status(t).Data.InterceptOnly, "off without -O")
+		hostZET.Subcommand = subcommand
+		require.NoError(t, hostZET.Restart(), "restart with run\n%s", hostZET.LogFile())
+		require.False(t, hostZET.Status(t).Data.InterceptOnly, "the saved off applies with run")
 	})
 }
 

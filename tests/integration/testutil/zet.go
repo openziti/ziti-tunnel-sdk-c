@@ -54,7 +54,9 @@ type ZET struct {
 	TlsuvDebug int
 	// Env entries (KEY=VALUE) appended to the parent environment for the ZET process.
 	Env []string
-	// ExtraArgs are appended to the "run" command line after the standard flags
+	// Subcommand is the run command ziti-edge-tunnel starts with: "run" when empty, or e.g. "run-intercept"
+	Subcommand string
+	// ExtraArgs are appended to the run command line after the standard flags
 	// (e.g. []string{"-r", "1"} to shorten the controller-refresh interval).
 	ExtraArgs []string
 	// DetachSession, if true, starts the process in its own session/process
@@ -63,9 +65,10 @@ type ZET struct {
 	// down when the test binary exits. Debugging aid: leave false normally,
 	// so Stop() (or an interrupted test run) still reliably takes it down.
 	DetachSession bool
-	// Major and Minor are this binary's version, set by ProbeVersion.
+	// Major, Minor and Patch are this binary's version, set by ProbeVersion.
 	Major int
 	Minor int
+	Patch int
 	// Version is the version string the binary reports, set by ProbeVersion. A standalone run also
 	// sends this to the controller as sdkInfo.appVersion.
 	Version string
@@ -80,7 +83,7 @@ type ZET struct {
 	*EventClient
 }
 
-// StartZET spawns ziti-edge-tunnel in "run" mode with identityDir as its -I sandbox.
+// StartZET spawns ziti-edge-tunnel in "run" mode (or Subcommand) with identityDir as its -I sandbox.
 // Returns once the IPC command pipe is dialable, or an error if ZET dies / the deadline expires.
 // Fails fast if something is already bound to this instance's IPC pipe.
 func (z *ZET) Start() error {
@@ -102,7 +105,11 @@ func (z *ZET) Start() error {
 		_ = os.Remove(cmdPipe)
 		_ = os.Remove(eventPipe)
 	}
-	args := []string{"run", "-I", identityDir, "-v", strconv.Itoa(z.Verbosity)}
+	subcommand := z.Subcommand
+	if subcommand == "" {
+		subcommand = "run"
+	}
+	args := []string{subcommand, "-I", identityDir, "-v", strconv.Itoa(z.Verbosity)}
 	if z.Discriminator != "" {
 		args = append(args, "-P", z.Discriminator)
 	}
@@ -234,7 +241,7 @@ func (z *ZET) ProbeVersion() error {
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if v := strings.TrimSpace(line); strings.HasPrefix(v, "v") {
-			z.Major, z.Minor, err = parseVersion(v)
+			z.Major, z.Minor, z.Patch, err = parseVersion(v)
 			if err != nil {
 				return fmt.Errorf("%s version: %w", z.BinPath, err)
 			}
@@ -249,6 +256,32 @@ func (z *ZET) ProbeVersion() error {
 // Multi-tunnel works on every OS when ZET >= 1.17.0. Requires version set by ProbeVersion.
 func (z *ZET) SupportsMultiTunnel() bool {
 	return z.Major > 1 || (z.Major == 1 && z.Minor >= 17)
+}
+
+// RequireCommand skips the test unless this ZET's help lists command. A version check can't gate a command that is
+// newer than the last tag: a dev build reports that tag's version.
+func (z *ZET) RequireCommand(t *testing.T, command string, reason string) {
+	t.Helper()
+	out, _ := exec.Command(z.BinPath, "help").CombinedOutput()
+	for _, line := range strings.Split(string(out), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == command {
+			return
+		}
+	}
+	t.Skipf("needs ZET with the %s command (%s); ZET is %s", command, reason, z.Version)
+}
+
+// RequireMinimumVersion needs the version set by ProbeVersion.
+func (z *ZET) RequireMinimumVersion(t *testing.T, version string, reason string) {
+	t.Helper()
+	major, minor, patch, err := parseVersion(version)
+	require.NoError(t, err, "parse the needed ZET version")
+	olderThanNeeded := z.Major < major ||
+		(z.Major == major && z.Minor < minor) ||
+		(z.Major == major && z.Minor == minor && z.Patch < patch)
+	if olderThanNeeded {
+		t.Skipf("needs ZET %s+ (%s); ZET is %s", version, reason, z.Version)
+	}
 }
 
 // Restart stops the process and starts it again against the same identity dir.

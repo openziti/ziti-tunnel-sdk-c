@@ -30,6 +30,7 @@ import (
 )
 
 func TestDumpFiles(t *testing.T) {
+	state.zetClient.RequireMinimumVersion(t, "1.22.1", "ZitiDump and IpDump write into the tunneler log directory")
 	t.Run("zitiDumpWritesIntoLogDir", zitiDumpWritesIntoLogDir)
 	t.Run("ipDumpWritesIntoLogDir", ipDumpWritesIntoLogDir)
 }

@@ -42,25 +42,25 @@ let
   tlsuv_src = fetchFromGitHub {
     owner = "openziti";
     repo = "tlsuv";
-    tag = "v0.46.1";
-    hash = "sha256-csETb81yS2xjKZmVFLkymWqCtQ4Yy82qiBIWg++HPwA=";
+    tag = "v0.46.3";
+    hash = "sha256-TfBXL7Wyhv//Sfo5are/Qdp90SnELJL3iHd748iF4To=";
   };
   ziti_sdk_src = fetchFromGitHub {
     owner = "openziti";
     repo = "ziti-sdk-c";
-    tag = "1.20.1";
-    hash = "sha256-bBXliunTxK8irjPQNVIKsb0fp6c3KhrgMx3bQVmvG44=";
+    tag = "1.22.1";
+    hash = "sha256-RVrVo6sGDijyuEGkUPQ1btaTZZ1C/rdKcUSYrHmNrI8=";
   };
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "ziti-edge-tunnel";
-  version = "1.20.0";
+  version = "1.22.1";
 
   src = fetchFromGitHub {
     owner = "openziti";
     repo = "ziti-tunnel-sdk-c";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-tx6/k2US++gjRSSPxhA3PzSGrpR9vnuQyH5XDvYOgGc=";
+    hash = "sha256-TT0cJedR/6znWTzPpYfp9XywWuslTkLRBeuATV4REwQ=";
   };
 
   postPatch = lib.optionalString stdenv.isLinux ''
