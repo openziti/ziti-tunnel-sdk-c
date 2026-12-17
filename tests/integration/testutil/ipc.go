@@ -534,18 +534,6 @@ func (c *CommandsClient) SetProxy(t *testing.T, data SetProxyData) *ServiceRespo
 	return resp
 }
 
-func (c *CommandsClient) SetUserProxy(t *testing.T, data SetUserProxyData) *ServiceResponse {
-	f := SetUserProxyFunction{
-		ServiceFunction: NewServiceFunction("SetUserProxy"),
-		Data:            data,
-	}
-	t.Logf("sending SetUserProxy")
-	resp, err := send[SetUserProxyFunction, ServiceResponse](&c.IPCClient, f)
-	require.NoError(t, err, "failed to send SetUserProxy\n%s", c.LogPath)
-	resp.t = t
-	return resp
-}
-
 func (c *CommandsClient) ZitiDump(t *testing.T, identifier string) *ZitiDumpResponse {
 	f := ZitiDumpFunction{
 		ServiceFunction: NewServiceFunction("ZitiDump"),

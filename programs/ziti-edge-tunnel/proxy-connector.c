@@ -118,7 +118,7 @@ static tlsuv_connector_req proxy_connector_connect(uv_loop_t *loop, const tlsuv_
         return attempt;
     }
     if (!connector->has_endpoint) {
-        ZITI_LOG(ERROR, "cannot connect to %s:%s: no proxy has been given with SetUserProxy", host, port);
+        ZITI_LOG(ERROR, "cannot connect to %s:%s: no proxy has been given with SetProxy", host, port);
         report_failure_on_next_turn(loop, attempt, UV_ECONNREFUSED);
         return attempt;
     }

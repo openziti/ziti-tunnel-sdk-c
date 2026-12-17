@@ -18,7 +18,6 @@
 #define ZITI_TUNNEL_SDK_C_DTOS_H
 
 #include "ziti/ziti.h"
-#include "ziti/ziti_tunnel_cbs.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -120,9 +119,8 @@ XX(TapInfo, tunnel_tap_info, none, TapInfo, __VA_ARGS__) \
 XX(ConfigDir, model_string, none, ConfigDir, __VA_ARGS__)
 
 #define PROXY_INFO(XX, ...) \
-XX(Mode, proxy_mode, none, Mode, __VA_ARGS__) \
 XX(Url, model_string, none, Url, __VA_ARGS__) \
-XX(WaitingForSystemProxy, model_bool, ptr, WaitingForSystemProxy, __VA_ARGS__) \
+XX(WaitingForUserProxy, model_bool, ptr, WaitingForUserProxy, __VA_ARGS__) \
 XX(ProxyAuthRequired, model_bool, ptr, ProxyAuthRequired, __VA_ARGS__) \
 XX(ProxyLoginRejected, model_bool, ptr, ProxyLoginRejected, __VA_ARGS__)
 

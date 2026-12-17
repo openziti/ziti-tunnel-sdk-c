@@ -29,6 +29,7 @@
 
 extern const ziti_tunnel_ctrl *CMD_CTRL;
 extern char *ipc_discriminator;
+extern bool started_by_scm;
 
 static uv_pipe_t cmd_server;
 
@@ -227,22 +228,22 @@ static void on_command_resp(const tunnel_result* result, void *ctx) {
 }
 
 #if _WIN32
-struct set_user_proxy_sender_s {
+struct set_proxy_sender_s {
     struct ipc_conn_s *conn;
     ULONG session_id;
 };
 
-static void on_set_user_proxy_resp(const tunnel_result *result, void *ctx) {
-    const struct set_user_proxy_sender_s *sender = ctx;
-    if (result->success) {
+static void on_set_proxy_resp(const tunnel_result *result, void *ctx) {
+    const struct set_proxy_sender_s *sender = ctx;
+    if (result->success && has_user_proxy()) {
         remember_user_proxy_sender(sender->session_id);
     }
     on_command_resp(result, sender->conn);
 }
 
-// the sender's sign-out or switch of user drops the proxy and login again, so a login is never kept without its session
-static void process_set_user_proxy_command(struct ipc_conn_s *s, const tunnel_command *tnl_cmd) {
-    struct set_user_proxy_sender_s sender = {
+// the sender's sign-out or switch of user drops a proxy that is not saved, so a login is never kept without its session
+static void process_set_proxy_command(struct ipc_conn_s *s, const tunnel_command *tnl_cmd) {
+    struct set_proxy_sender_s sender = {
             .conn = s,
     };
     char err[256];
@@ -250,20 +251,20 @@ static void process_set_user_proxy_command(struct ipc_conn_s *s, const tunnel_co
     DWORD console_session_id = WTSGetActiveConsoleSessionId();
     int rc = uv_fileno((const uv_handle_t *) &s->ipc, &pipe_handle);
     if (rc != 0) {
-        snprintf(err, sizeof(err), "cannot tell which Windows session sent SetUserProxy: uv_fileno failed: %s",
+        snprintf(err, sizeof(err), "cannot tell which Windows session sent SetProxy: uv_fileno failed: %s",
                  uv_strerror(rc));
     } else if (!GetNamedPipeClientSessionId(pipe_handle, &sender.session_id)) {
         snprintf(err, sizeof(err),
-                 "cannot tell which Windows session sent SetUserProxy: GetNamedPipeClientSessionId failed: error %lu",
+                 "cannot tell which Windows session sent SetProxy: GetNamedPipeClientSessionId failed: error %lu",
                  GetLastError());
     } else if (sender.session_id != console_session_id) {
-        // a user who is not at the console must not sign the console's user in to the proxy as themselves
+        // a user who is not at the console must not change the proxy the console's user connects through
         snprintf(err, sizeof(err),
-                 "SetUserProxy must come from the session at the console: sent from session %lu, the console is session %lu",
+                 "SetProxy must come from the session at the console: sent from session %lu, the console is session %lu",
                  sender.session_id, console_session_id);
     } else {
-        // process_tunnel_commands answers SetUserProxy before it returns, so sender can live on the stack
-        process_tunnel_commands(tnl_cmd, on_set_user_proxy_resp, &sender);
+        // process_tunnel_commands answers SetProxy before it returns, so sender can live on the stack
+        process_tunnel_commands(tnl_cmd, on_set_proxy_resp, &sender);
         return;
     }
     ZITI_LOG(ERROR, "%s", err);
@@ -279,15 +280,15 @@ static void process_set_user_proxy_command(struct ipc_conn_s *s, const tunnel_co
 static void process_ipc_command(struct ipc_conn_s *s, json_object *json) {
     tunnel_command tnl_cmd = {0};
     if (tunnel_command_from_json(&tnl_cmd, json) >= 0) {
-        if (tnl_cmd.command == TunnelCommand_SetUserProxy || tnl_cmd.command == TunnelCommand_SetProxy) {
+        if (tnl_cmd.command == TunnelCommand_SetProxy) {
             ZITI_LOG(DEBUG, "received cmd %s", TunnelCommands.name(tnl_cmd.command));
         } else {
             ZITI_LOG(DEBUG, "received cmd <%s>", json_object_to_json_string(json));
         }
         s->cmds += 1;
 #if _WIN32
-        if (tnl_cmd.command == TunnelCommand_SetUserProxy) {
-            process_set_user_proxy_command(s, &tnl_cmd);
+        if (tnl_cmd.command == TunnelCommand_SetProxy && started_by_scm) {
+            process_set_proxy_command(s, &tnl_cmd);
             free_tunnel_command(&tnl_cmd);
             return;
         }
@@ -340,7 +341,7 @@ static void on_cmd(uv_stream_t *s, ssize_t len, const uv_buf_t *b)
                 json_object_put(json);
                 json_tokener_reset(parser);
             } else if (json_tokener_get_error(parser) != json_tokener_continue) {
-                // the bytes may hold a SetUserProxy password, so they are not logged
+                // the bytes may hold a SetProxy password, so they are not logged
                 ZITI_LOG(ERROR, "failed to parse json command: %s",
                          json_tokener_error_desc(json_tokener_get_error(parser)));
                 close_ipc(ipc_client, "failed to parse JSON");

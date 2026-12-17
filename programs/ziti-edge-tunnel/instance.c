@@ -51,10 +51,10 @@ static bool saved_intercept_only = false;
 static proxy_info saved_proxy = {0};
 static proxy_state current_proxy_state = proxy_state_none;
 static char *user_proxy_url = NULL;
-// status's Proxy: borrows saved_proxy's fields, status_proxy_url and the three status bools below
+// status's Proxy: borrows status_proxy_url and the three status bools below
 static proxy_info status_proxy = {0};
 static char *status_proxy_url = NULL;
-static bool status_waiting_for_system_proxy = false;
+static bool status_waiting_for_user_proxy = false;
 static bool status_proxy_auth_required = false;
 static bool status_proxy_login_rejected = false;
 static const char *proxy_override_source = NULL;
@@ -621,8 +621,8 @@ bool load_tunnel_status(const char* config_data) {
     saved_proxy = (proxy_info){0};
     if (tnl_status.Proxy != NULL) {
         saved_proxy = *tnl_status.Proxy;
-        free(saved_proxy.WaitingForSystemProxy);
-        saved_proxy.WaitingForSystemProxy = NULL;
+        free(saved_proxy.WaitingForUserProxy);
+        saved_proxy.WaitingForUserProxy = NULL;
         free(saved_proxy.ProxyAuthRequired);
         saved_proxy.ProxyAuthRequired = NULL;
         free(saved_proxy.ProxyLoginRejected);
@@ -701,7 +701,7 @@ char *get_tunnel_config(size_t *json_len) {
     tnl_config.L2Enabled = tnl_sts->L2Enabled;
     tnl_config.InterceptOnly = saved_intercept_only;
     tnl_config.PcapInterface = tnl_sts->PcapInterface;
-    if (saved_proxy.Mode != proxy_mode_Unknown) {
+    if (saved_proxy.Url != NULL) {
         tnl_config.Proxy = &saved_proxy;
     }
 
@@ -1038,17 +1038,12 @@ bool get_saved_intercept_only() {
     return saved_intercept_only;
 }
 
-void set_saved_proxy(proxy_mode mode, const char *url) {
+void set_saved_proxy_url(const char *url) {
     free_proxy_info(&saved_proxy);
     saved_proxy = (proxy_info){0};
-    saved_proxy.Mode = mode;
-    if (url != NULL && url[0] != '\0') {
+    if (url != NULL) {
         saved_proxy.Url = strdup(url);
     }
-}
-
-proxy_mode get_saved_proxy_mode() {
-    return saved_proxy.Mode;
 }
 
 const char *get_saved_proxy_url() {
@@ -1063,6 +1058,10 @@ void set_user_proxy_url(const char *url) {
     }
 }
 
+bool has_user_proxy() {
+    return user_proxy_url != NULL;
+}
+
 void set_proxy_state(proxy_state state) {
     current_proxy_state = state;
 }
@@ -1072,7 +1071,7 @@ proxy_state get_proxy_state() {
 }
 
 bool waits_for_user_proxy() {
-    return current_proxy_state == proxy_state_waiting_for_system_proxy ||
+    return current_proxy_state == proxy_state_waiting_for_user_proxy ||
            current_proxy_state == proxy_state_auth_required ||
            current_proxy_state == proxy_state_login_rejected;
 }
@@ -1104,31 +1103,24 @@ static char *url_with_scheme_and_masked_password(const char *url) {
 }
 
 proxy_info *get_proxy_status() {
-    if (saved_proxy.Mode == proxy_mode_Unknown && proxy_override_url == NULL) {
-        return NULL;
-    }
-    status_proxy = saved_proxy;
-    if (status_proxy.Mode == proxy_mode_Unknown) {
-        // -x or HTTP_PROXY with no saved proxy
-        status_proxy.Mode = proxy_mode_manual;
-    }
     const char *url = saved_proxy.Url;
     if (proxy_override_url != NULL) {
         url = proxy_override_url;
-    } else if (current_proxy_state == proxy_state_connected_without_proxy) {
-        url = NULL;
-    } else if (saved_proxy.Mode == proxy_mode_system && user_proxy_url != NULL) {
-        // a user's own login in SetUserProxy leaves a Manual proxy's saved Url in status
+    } else if (user_proxy_url != NULL) {
         url = user_proxy_url;
     }
+    if (url == NULL && !waits_for_user_proxy()) {
+        return NULL;
+    }
+    status_proxy = (proxy_info){0};
     free(status_proxy_url);
     status_proxy_url = NULL;
     if (url != NULL) {
         status_proxy_url = url_with_scheme_and_masked_password(url);
     }
     status_proxy.Url = status_proxy_url;
-    status_waiting_for_system_proxy = current_proxy_state == proxy_state_waiting_for_system_proxy;
-    status_proxy.WaitingForSystemProxy = &status_waiting_for_system_proxy;
+    status_waiting_for_user_proxy = current_proxy_state == proxy_state_waiting_for_user_proxy;
+    status_proxy.WaitingForUserProxy = &status_waiting_for_user_proxy;
     status_proxy_login_rejected = current_proxy_state == proxy_state_login_rejected;
     status_proxy.ProxyLoginRejected = &status_proxy_login_rejected;
     status_proxy_auth_required = current_proxy_state == proxy_state_auth_required || status_proxy_login_rejected;
