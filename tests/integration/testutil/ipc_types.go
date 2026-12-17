@@ -43,11 +43,6 @@ type SetLogLevelData struct {
 }
 
 type SetProxyData struct {
-	Mode string  `json:"Mode,omitempty"`
-	Url  *string `json:"Url,omitempty"`
-}
-
-type SetUserProxyData struct {
 	Url      string `json:"Url,omitempty"`
 	Username string `json:"Username,omitempty"`
 	Password string `json:"Password,omitempty"`
@@ -161,13 +156,6 @@ func NewSetLogLevelData(level string) SetLogLevelData {
 	}
 }
 
-func NewSetProxyData(proxyUrl string) SetProxyData {
-	return SetProxyData{
-		Mode: "manual",
-		Url:  &proxyUrl,
-	}
-}
-
 func NewZitiDumpData(identifier string) ZitiDumpData {
 	return ZitiDumpData{
 		Identifier: identifier,
@@ -221,11 +209,6 @@ type SetInterceptOnlyFunction struct {
 type SetProxyFunction struct {
 	ServiceFunction
 	Data SetProxyData `json:"Data"`
-}
-
-type SetUserProxyFunction struct {
-	ServiceFunction
-	Data SetUserProxyData `json:"Data"`
 }
 
 type ZitiDumpFunction struct {
@@ -415,11 +398,10 @@ type TunnelStatus struct {
 }
 
 type ProxyInfo struct {
-	Mode                  string `json:"Mode"`
-	Url                   string `json:"Url"`
-	WaitingForSystemProxy bool   `json:"WaitingForSystemProxy"`
-	ProxyAuthRequired     bool   `json:"ProxyAuthRequired"`
-	ProxyLoginRejected    bool   `json:"ProxyLoginRejected"`
+	Url                 string `json:"Url"`
+	WaitingForUserProxy bool   `json:"WaitingForUserProxy"`
+	ProxyAuthRequired   bool   `json:"ProxyAuthRequired"`
+	ProxyLoginRejected  bool   `json:"ProxyLoginRejected"`
 }
 
 type MFAEnrollment struct {
@@ -496,7 +478,7 @@ type TunnelStatusEvent struct {
 	Status TunnelStatus `json:"Status"`
 }
 
-// ProxyEvent is Op:"proxy" with Action waiting_for_system_proxy, proxy_auth_required, connected, or login_rejected,
+// ProxyEvent is Op:"proxy" with Action waiting_for_user_proxy, proxy_auth_required, connected, or login_rejected,
 // which carries Error.
 type ProxyEvent struct {
 	ActionEvent
