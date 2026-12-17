@@ -120,7 +120,6 @@ XX(ConfigDir, model_string, none, ConfigDir, __VA_ARGS__)
 
 #define PROXY_INFO(XX, ...) \
 XX(Url, model_string, none, Url, __VA_ARGS__) \
-XX(WaitingForUserProxy, model_bool, ptr, WaitingForUserProxy, __VA_ARGS__) \
 XX(ProxyAuthRequired, model_bool, ptr, ProxyAuthRequired, __VA_ARGS__) \
 XX(ProxyLoginRejected, model_bool, ptr, ProxyLoginRejected, __VA_ARGS__)
 

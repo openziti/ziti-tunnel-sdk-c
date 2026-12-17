@@ -108,17 +108,16 @@ bool get_intercept_only();
 // the intercept-only choice saved in config.json
 void set_saved_intercept_only(bool intercept_only);
 bool get_saved_intercept_only();
-// a proxy url with a login in it, saved in config.json. NULL removes it
+// the proxy url SetProxy gave, saved in config.json. NULL removes it
 void set_saved_proxy_url(const char *url);
 const char *get_saved_proxy_url();
-// a proxy SetProxy gave with no login in its url, kept until the sender signs out, which status shows in place of the
-// saved url. NULL clears it
-void set_user_proxy_url(const char *url);
-bool has_user_proxy();
-// where this run is with the signed-in user's proxy. none when it does not take one
+// set while the proxy login in use came in SetProxy's Username and Password, which are kept only until the sender
+// signs out
+void set_proxy_login_in_memory(bool in_memory);
+bool has_proxy_login_in_memory();
+// where this run is with the saved proxy. none when it does not take one
 typedef enum {
     proxy_state_none,
-    proxy_state_waiting_for_user_proxy,
     proxy_state_auth_required,
     proxy_state_login_rejected,
     proxy_state_connecting,
@@ -128,9 +127,9 @@ typedef enum {
 void set_proxy_state(proxy_state state);
 proxy_state get_proxy_state();
 proxy_info *get_proxy_status();
-// true while nothing may connect through the proxy: after the sender of the user's proxy signed out with no proxy
-// saved, and after the proxy asked for a login or rejected it, until the next SetProxy
-bool waits_for_user_proxy();
+// true while nothing may connect through the proxy: after the proxy asked for a login or rejected it, and after the
+// sender of the proxy login signed out, until the next SetProxy
+bool waits_for_proxy_login();
 // the startup option or variable whose proxy wins over SetProxy, and that proxy's url, which status shows in place of
 // the saved url. NULL when none does
 void set_proxy_override(const char *source, const char *url);

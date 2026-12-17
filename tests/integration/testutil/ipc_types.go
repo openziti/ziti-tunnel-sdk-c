@@ -398,10 +398,9 @@ type TunnelStatus struct {
 }
 
 type ProxyInfo struct {
-	Url                 string `json:"Url"`
-	WaitingForUserProxy bool   `json:"WaitingForUserProxy"`
-	ProxyAuthRequired   bool   `json:"ProxyAuthRequired"`
-	ProxyLoginRejected  bool   `json:"ProxyLoginRejected"`
+	Url                string `json:"Url"`
+	ProxyAuthRequired  bool   `json:"ProxyAuthRequired"`
+	ProxyLoginRejected bool   `json:"ProxyLoginRejected"`
 }
 
 type MFAEnrollment struct {
@@ -478,7 +477,7 @@ type TunnelStatusEvent struct {
 	Status TunnelStatus `json:"Status"`
 }
 
-// ProxyEvent is Op:"proxy" with Action waiting_for_user_proxy, proxy_auth_required, connected, or login_rejected,
+// ProxyEvent is Op:"proxy" with Action proxy_auth_required, connected, or login_rejected,
 // which carries Error.
 type ProxyEvent struct {
 	ActionEvent

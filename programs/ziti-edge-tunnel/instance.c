@@ -50,11 +50,10 @@ static tunnel_status tnl_status = {0};
 static bool saved_intercept_only = false;
 static proxy_info saved_proxy = {0};
 static proxy_state current_proxy_state = proxy_state_none;
-static char *user_proxy_url = NULL;
-// status's Proxy: borrows status_proxy_url and the three status bools below
+static bool proxy_login_in_memory = false;
+// status's Proxy: borrows status_proxy_url and the two status bools below
 static proxy_info status_proxy = {0};
 static char *status_proxy_url = NULL;
-static bool status_waiting_for_user_proxy = false;
 static bool status_proxy_auth_required = false;
 static bool status_proxy_login_rejected = false;
 static const char *proxy_override_source = NULL;
@@ -621,8 +620,6 @@ bool load_tunnel_status(const char* config_data) {
     saved_proxy = (proxy_info){0};
     if (tnl_status.Proxy != NULL) {
         saved_proxy = *tnl_status.Proxy;
-        free(saved_proxy.WaitingForUserProxy);
-        saved_proxy.WaitingForUserProxy = NULL;
         free(saved_proxy.ProxyAuthRequired);
         saved_proxy.ProxyAuthRequired = NULL;
         free(saved_proxy.ProxyLoginRejected);
@@ -1050,16 +1047,12 @@ const char *get_saved_proxy_url() {
     return saved_proxy.Url;
 }
 
-void set_user_proxy_url(const char *url) {
-    free(user_proxy_url);
-    user_proxy_url = NULL;
-    if (url != NULL) {
-        user_proxy_url = strdup(url);
-    }
+void set_proxy_login_in_memory(bool in_memory) {
+    proxy_login_in_memory = in_memory;
 }
 
-bool has_user_proxy() {
-    return user_proxy_url != NULL;
+bool has_proxy_login_in_memory() {
+    return proxy_login_in_memory;
 }
 
 void set_proxy_state(proxy_state state) {
@@ -1070,9 +1063,8 @@ proxy_state get_proxy_state() {
     return current_proxy_state;
 }
 
-bool waits_for_user_proxy() {
-    return current_proxy_state == proxy_state_waiting_for_user_proxy ||
-           current_proxy_state == proxy_state_auth_required ||
+bool waits_for_proxy_login() {
+    return current_proxy_state == proxy_state_auth_required ||
            current_proxy_state == proxy_state_login_rejected;
 }
 
@@ -1106,21 +1098,14 @@ proxy_info *get_proxy_status() {
     const char *url = saved_proxy.Url;
     if (proxy_override_url != NULL) {
         url = proxy_override_url;
-    } else if (user_proxy_url != NULL) {
-        url = user_proxy_url;
     }
-    if (url == NULL && !waits_for_user_proxy()) {
+    if (url == NULL) {
         return NULL;
     }
     status_proxy = (proxy_info){0};
     free(status_proxy_url);
-    status_proxy_url = NULL;
-    if (url != NULL) {
-        status_proxy_url = url_with_scheme_and_masked_password(url);
-    }
+    status_proxy_url = url_with_scheme_and_masked_password(url);
     status_proxy.Url = status_proxy_url;
-    status_waiting_for_user_proxy = current_proxy_state == proxy_state_waiting_for_user_proxy;
-    status_proxy.WaitingForUserProxy = &status_waiting_for_user_proxy;
     status_proxy_login_rejected = current_proxy_state == proxy_state_login_rejected;
     status_proxy.ProxyLoginRejected = &status_proxy_login_rejected;
     status_proxy_auth_required = current_proxy_state == proxy_state_auth_required || status_proxy_login_rejected;

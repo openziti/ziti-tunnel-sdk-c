@@ -235,13 +235,14 @@ struct set_proxy_sender_s {
 
 static void on_set_proxy_resp(const tunnel_result *result, void *ctx) {
     const struct set_proxy_sender_s *sender = ctx;
-    if (result->success && has_user_proxy()) {
-        remember_user_proxy_sender(sender->session_id);
+    if (result->success && has_proxy_login_in_memory()) {
+        remember_proxy_login_sender(sender->session_id);
     }
     on_command_resp(result, sender->conn);
 }
 
-// the sender's sign-out or switch of user drops a proxy that is not saved, so a login is never kept without its session
+// the sender's sign-out or switch of user drops a login sent in Username and Password, so it is never kept without its
+// session
 static void process_set_proxy_command(struct ipc_conn_s *s, const tunnel_command *tnl_cmd) {
     struct set_proxy_sender_s sender = {
             .conn = s,

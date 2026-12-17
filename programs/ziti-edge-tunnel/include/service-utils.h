@@ -24,9 +24,9 @@ limitations under the License.
 void endpoint_status_change(bool woken, bool unlocked);
 
 // must run on the loop thread
-void remember_user_proxy_sender(uint32_t session_id);
+void remember_proxy_login_sender(uint32_t session_id);
 
 // safe from any thread
-void drop_user_proxy_of_session(uint32_t session_id);
+void drop_proxy_login_of_session(uint32_t session_id);
 
 #endif //ZITI_TUNNEL_SDK_C_SERVICE_UTILS_H

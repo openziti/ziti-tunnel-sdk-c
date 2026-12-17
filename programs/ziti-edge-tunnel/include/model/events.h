@@ -110,7 +110,6 @@ XX(normal, __VA_ARGS__) \
 XX(connected, __VA_ARGS__)     \
 XX(needs_ext_login, __VA_ARGS__) \
 XX(disconnected, __VA_ARGS__) \
-XX(waiting_for_user_proxy, __VA_ARGS__) \
 XX(proxy_auth_required, __VA_ARGS__) \
 XX(login_rejected, __VA_ARGS__)
 

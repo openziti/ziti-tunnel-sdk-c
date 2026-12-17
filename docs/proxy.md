@@ -34,13 +34,12 @@ ziti-edge-tunnel set_proxy
 
 The URL has the form `http://[username[:password]@]host:port`. A URL with no scheme is read as `http://`.
 
-- A URL with a login in it, even a username alone, is saved in `config.json` in the identity directory. The
-  tunneler uses it from startup, before anyone signs in, and keeps it across restarts.
-- Any other URL, with an optional login in `-u` and `-p`, is kept in memory only. A restart forgets it. On Windows,
-  when the tunneler runs as a service, it belongs to the user who sent it: when that user signs out or their session
-  leaves the console, the tunneler goes back to the URL saved in `config.json`. With none saved, identities
-  disconnect until the next `set_proxy`. While it is set, it is used in place of the saved URL.
-- With no URL, the tunneler removes both proxies, and identities connect directly.
+- The URL, with any login in it, is saved in `config.json` in the identity directory. The tunneler uses it from
+  startup, before anyone signs in, and keeps it across restarts and sign-outs.
+- A login in `-u` and `-p` is kept in memory only. A restart forgets it. On Windows, when the tunneler runs as a
+  service, it belongs to the user who sent it: when that user signs out or their session leaves the console,
+  identities disconnect until the next `set_proxy`.
+- With no URL, the tunneler removes the proxy and any login, and identities connect directly.
 
 A login goes either in the URL or in `-u` and `-p`, never both. `-p` needs `-u`, and `-u` with no `-p` sends an
 empty password.
@@ -56,35 +55,37 @@ Over IPC, `Data` takes the same three values. An empty `Data` (`{}`) is the same
 {"Command": "SetProxy", "Data": {"Url": "http://proxy.example.com:3128", "Username": "alice", "Password": "correct horse"}}
 ```
 
-## When identities wait for the user
+## When identities wait for a login
 
 Identities stay disconnected while the tunneler waits for `set_proxy`. It waits:
 
 - when the proxy answers `407 Proxy Authentication Required`, until `set_proxy` gives a login the proxy accepts.
-- on Windows, from the user's sign-out until the next `set_proxy`, when no URL is saved in `config.json`.
+- on Windows, from the sign-out of the user who sent a login in `-u` and `-p` until the next `set_proxy`.
+
+A proxy that needs no login keeps working across sign-outs.
 
 While it waits, adding an identity and turning an identity on or off fail with:
 
 ```text
-waiting for the user's proxy: send it with SetProxy first
+waiting for a proxy login: send it with SetProxy first
 ```
 
 ## Status and events
 
 `Status` and each status event include `Proxy` while the tunneler has a proxy or waits for one:
 
-| Field                 | Description                                                                                   |
-|-----------------------|-----------------------------------------------------------------------------------------------|
-| `Url`                 | The proxy in use, password masked: `--proxy` or the environment variable, else the URL kept   |
-|                       | in memory, else the one saved in `config.json`. Absent while identities connect directly.     |
-| `WaitingForUserProxy` | `true` from the user's sign-out until the next `set_proxy`, when no URL is saved.             |
-| `ProxyAuthRequired`   | `true` from a 407 until the proxy accepts a login. It stays `true` after a rejected login.    |
-| `ProxyLoginRejected`  | `true` after the proxy refuses the login it was given.                                        |
+| Field                | Description                                                                                    |
+|----------------------|------------------------------------------------------------------------------------------------|
+| `Url`                | The proxy in use, password masked: `--proxy` or the environment variable, else the one saved   |
+|                      | in `config.json`. Absent while identities connect directly.                                    |
+| `ProxyAuthRequired`  | `true` from a 407, or from the sign-out of the user who sent the login, until the proxy        |
+|                      | accepts a login. It stays `true` after a rejected login.                                       |
+| `ProxyLoginRejected` | `true` after the proxy refuses the login it was given.                                         |
 
 When the proxy state changes, the tunneler also sends an event with `Op` `proxy`. Its `Action` is one of:
 
-- `waiting_for_user_proxy`: The user signed out, and identities wait for the next `set_proxy`.
-- `proxy_auth_required`: The proxy answered 407 to a connect with no login. It also follows each `login_rejected`.
+- `proxy_auth_required`: The proxy answered 407 to a connect with no login, or the user who sent the login signed
+  out. It also follows each `login_rejected`.
 - `login_rejected`: The proxy answered 407 to the login it was given. `Error` names the proxy, as in
   `proxy proxy.example.com:3128 refused the login (407)`.
 - `connected`: The proxy accepted a connect, or there is no proxy and identities connect directly.
