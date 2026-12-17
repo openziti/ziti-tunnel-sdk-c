@@ -36,7 +36,7 @@ void send_events_message(const void *message, to_json_fn to_json_f, bool display
 void send_tunnel_status(char* status);
 void connect_through_proxy(const proxy_endpoint *endpoint);
 void connect_without_proxy(void);
-void forget_user_proxy_sender(void);
+void forget_proxy_login_sender(void);
 
 extern uv_loop_t *global_loop_ref;
 

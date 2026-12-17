@@ -584,9 +584,9 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
     }
 
     if ((tnl_cmd->command == TunnelCommand_IdentityOnOff || tnl_cmd->command == TunnelCommand_AddIdentity) &&
-        waits_for_user_proxy()) {
+        waits_for_proxy_login()) {
         ZITI_LOG(WARN, "rejected %s: waiting for SetProxy", TunnelCommands.name(tnl_cmd->command));
-        result.error = "waiting for the user's proxy: send it with SetProxy first";
+        result.error = "waiting for a proxy login: send it with SetProxy first";
         cb(&result, ctx);
         return true;
     }
@@ -665,22 +665,24 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
                     result.error = "SetProxy takes Username and Password only with Url";
                 } else {
                     set_saved_proxy_url(NULL);
-                    forget_user_proxy_sender();
+                    set_proxy_login_in_memory(false);
+                    forget_proxy_login_sender();
                     connect_without_proxy();
                     ZITI_LOG(INFO, "SetProxy removed the proxy");
                 }
             } else if ((refused = parse_set_proxy(&req, &endpoint, dynamic_err, sizeof(dynamic_err))) != NULL) {
                 result.error = (char *) refused;
-            } else if (req.username == NULL && endpoint.has_auth) {
-                set_saved_proxy_url(req.url);
-                set_user_proxy_url(NULL);
-                forget_user_proxy_sender();
-                connect_through_proxy(&endpoint);
-                ZITI_LOG(INFO, "SetProxy %s:%s with its login, saved in config.json", endpoint.host, endpoint.port);
             } else {
-                set_user_proxy_url(req.url);
+                set_saved_proxy_url(req.url);
+                set_proxy_login_in_memory(req.username != NULL);
+                forget_proxy_login_sender();
                 connect_through_proxy(&endpoint);
-                ZITI_LOG(INFO, "SetProxy %s:%s, kept until the sender signs out", endpoint.host, endpoint.port);
+                if (req.username != NULL) {
+                    ZITI_LOG(INFO, "SetProxy %s:%s saved in config.json, its Username and Password kept until the "
+                                   "sender signs out", endpoint.host, endpoint.port);
+                } else {
+                    ZITI_LOG(INFO, "SetProxy %s:%s saved in config.json", endpoint.host, endpoint.port);
+                }
             }
             if (result.error == NULL) {
                 send_tunnel_status("status");
