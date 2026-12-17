@@ -271,6 +271,16 @@ func (z *ZET) RequireCommand(t *testing.T, command string, reason string) {
 	t.Skipf("needs ZET with the %s command (%s); ZET is %s", command, reason, z.Version)
 }
 
+// RequireFeatureSince skips the test when this ZET is a release older than version. A build past the last tag reports
+// that tag and the commits since it (v1.23.3.35), which says nothing about the feature, so it runs the test.
+func (z *ZET) RequireFeatureSince(t *testing.T, version string, reason string) {
+	t.Helper()
+	if strings.Count(z.Version, ".") > 2 {
+		return
+	}
+	z.RequireMinimumVersion(t, version, reason)
+}
+
 // RequireMinimumVersion needs the version set by ProbeVersion.
 func (z *ZET) RequireMinimumVersion(t *testing.T, version string, reason string) {
 	t.Helper()

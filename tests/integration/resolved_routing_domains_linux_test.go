@@ -42,6 +42,7 @@ import (
 // Requires root/CAP_NET_ADMIN and systemd-resolved.
 func TestResolvedRoutingDomains(t *testing.T) {
 	requireMultiTunnel(t)
+	state.zetClient.RequireFeatureSince(t, "1.24", "the routing domains of the intercepted names")
 	requireResolvedServers(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -91,8 +92,12 @@ func TestResolvedRoutingDomains(t *testing.T) {
 		"below.%s should be forwarded and not found, got: %v\n%s", hostname, err, interceptZET.LogFile())
 
 	// other types of the intercepted name are not forwarded: the system's servers would answer NXDOMAIN
-	out, _ := exec.Command("resolvectl", "query", "-t", "TXT", hostname).CombinedOutput()
+	// resolvectl exits non-zero on an empty answer; only a command that could not run is an error here
+	out, err := exec.Command("resolvectl", "query", "-t", "TXT", hostname).CombinedOutput()
+	var exitErr *exec.ExitError
+	require.True(t, err == nil || errors.As(err, &exitErr), "run resolvectl query: %v", err)
 	require.NotContains(t, string(out), "not found", "TXT of %s was forwarded\n%s", hostname, interceptZET.LogFile())
+	require.NotContains(t, string(out), "timed out", "TXT of %s got no answer\n%s", hostname, interceptZET.LogFile())
 
 	// and the intercepted name itself resolves to the ZET through systemd-resolved
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", hostname)
