@@ -121,29 +121,24 @@ void ziti_tunnel_commit_routes(tunneler_context tnlr_ctx) {
     }
 }
 
-void ziti_tunneler_exclude_route(tunneler_context tnlr_ctx, const char *dst) {
-    if (tnlr_ctx->opts.l3_netif_driver == NULL) {
-        TNL_LOG(DEBUG, "No netif_driver found tun is running in host only mode and intercepts are disabled");
+static void on_exclude_route_resolved(uv_getaddrinfo_t *req, int status, struct addrinfo *addrinfo) {
+    tunneler_context tnlr_ctx = req->data;
+    struct addrinfo *addresses = addrinfo;
+    free(req);
+
+    if (status != 0) {
+        TNL_LOG(WARN, "failed to resolve a host to exclude from tunneler intercept: %s", uv_strerror(status));
         return;
     }
 
-    if (tnlr_ctx->opts.l3_netif_driver->exclude_rt == NULL) {
-        TNL_LOG(WARN, "netif_driver->exclude_rt function is not implemented");
-        return;
-    }
-
-    uv_getaddrinfo_t resolve_req = {0};
     uv_interface_address_t *if_addrs;
     int err, num_if_addrs;
     if ((err = uv_interface_addresses(&if_addrs, &num_if_addrs)) != 0) {
         TNL_LOG(ERR, "uv_interface_addresses failed: %s", uv_strerror(err));
+        uv_freeaddrinfo(addresses);
         return;
     }
 
-    TNL_LOG(DEBUG, "excluding %s from tunneler intercept", dst);
-
-    uv_getaddrinfo(tnlr_ctx->loop, &resolve_req, NULL, dst, NULL, NULL);
-    struct addrinfo *addrinfo = resolve_req.addrinfo;
     while (addrinfo != NULL) {
         struct excluded_route_s exrt = {0};
         uv_ip4_name((const struct sockaddr_in *) addrinfo->ai_addr, exrt.route, MAX_ROUTE_LEN);
@@ -168,8 +163,37 @@ void ziti_tunneler_exclude_route(tunneler_context tnlr_ctx, const char *dst) {
     }
 
     done:
-    uv_freeaddrinfo(resolve_req.addrinfo);
+    uv_freeaddrinfo(addresses);
     uv_free_interface_addresses(if_addrs, num_if_addrs);
+}
+
+void ziti_tunneler_exclude_route(tunneler_context tnlr_ctx, const char *dst) {
+    if (tnlr_ctx->opts.l3_netif_driver == NULL) {
+        TNL_LOG(DEBUG, "No netif_driver found tun is running in host only mode and intercepts are disabled");
+        return;
+    }
+
+    if (tnlr_ctx->opts.l3_netif_driver->exclude_rt == NULL) {
+        TNL_LOG(WARN, "netif_driver->exclude_rt function is not implemented");
+        return;
+    }
+
+    TNL_LOG(DEBUG, "excluding %s from tunneler intercept", dst);
+
+    uv_getaddrinfo_t *req = calloc(1, sizeof(uv_getaddrinfo_t));
+    req->data = tnlr_ctx;
+    // an address is excluded at once, before the SDK connects to it
+    const struct addrinfo numeric = { .ai_flags = AI_NUMERICHOST };
+    if (uv_getaddrinfo(tnlr_ctx->loop, req, NULL, dst, NULL, &numeric) == 0) {
+        on_exclude_route_resolved(req, 0, req->addrinfo);
+        return;
+    }
+    // a name not on the loop: the query may be routed to ziti's own resolver, which the loop answers
+    int err = uv_getaddrinfo(tnlr_ctx->loop, req, on_exclude_route_resolved, dst, NULL, NULL);
+    if (err != 0) {
+        TNL_LOG(ERR, "uv_getaddrinfo failed for %s: %s", dst, uv_strerror(err));
+        free(req);
+    }
 }
 
 
