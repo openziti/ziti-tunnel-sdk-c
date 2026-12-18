@@ -1063,17 +1063,17 @@ proxy_state get_proxy_state() {
     return current_proxy_state;
 }
 
-bool waits_for_proxy_login() {
+bool is_waiting_for_proxy_login() {
     return current_proxy_state == proxy_state_auth_required ||
            current_proxy_state == proxy_state_login_rejected;
 }
 
 // status goes to every IPC client, so it shows the Url with its password masked.
 // It also adds the http scheme parse_proxy_url reads into a url with none, like an HTTP_PROXY of host:port.
-static char *url_with_scheme_and_masked_password(const char *url) {
+char *url_with_scheme_and_masked_password(const char *url) {
     struct tlsuv_url_s parsed;
     if (tlsuv_parse_url(&parsed, url) != 0) {
-        ZITI_LOG(WARN, "status shows no proxy Url: tlsuv could not parse the proxy url");
+        ZITI_LOG(WARN, "tlsuv could not parse the proxy url");
         return NULL;
     }
     const char *scheme = "";
@@ -1090,6 +1090,10 @@ static char *url_with_scheme_and_masked_password(const char *url) {
     }
     size_t size = strlen(scheme) + head_len + strlen(mask) + strlen(tail) + 1;
     char *status_url = malloc(size);
+    if (status_url == NULL) {
+        ZITI_LOG(ERROR, "could not allocate %zu bytes to mask the proxy url", size);
+        return NULL;
+    }
     snprintf(status_url, size, "%s%.*s%s%s", scheme, (int)head_len, url, mask, tail);
     return status_url;
 }

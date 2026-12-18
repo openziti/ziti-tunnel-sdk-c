@@ -225,8 +225,8 @@ XX(loglevel, model_string, none, Level, __VA_ARGS__)
 #define TUNNEL_SET_INTERCEPT_ONLY(XX, ...) \
 XX(intercept_only, model_bool, ptr, InterceptOnly, __VA_ARGS__)
 
-// a Url with a login in it is saved in config.json. Any other Url, and Username and Password, last until the
-// sender signs out on Windows, else until the next start. No Url connects with no proxy
+// Url, with any login in it, is saved in config.json. Username and Password are kept in memory until the sender
+// signs out on Windows, else until the next start. No Url connects with no proxy
 #define TUNNEL_SET_PROXY(XX, ...) \
 XX(url, model_string, none, Url, __VA_ARGS__) \
 XX(username, model_string, none, Username, __VA_ARGS__) \
