@@ -65,11 +65,10 @@ type ZET struct {
 	// down when the test binary exits. Debugging aid: leave false normally,
 	// so Stop() (or an interrupted test run) still reliably takes it down.
 	DetachSession bool
-	// Major, Minor, Patch and Tweak are this binary's version, set by ProbeVersion.
+	// Major, Minor and Patch are this binary's version, set by ProbeVersion.
 	Major int
 	Minor int
 	Patch int
-	Tweak int
 	// Version is the version string the binary reports, set by ProbeVersion. A standalone run also
 	// sends this to the controller as sdkInfo.appVersion.
 	Version string
@@ -242,7 +241,7 @@ func (z *ZET) ProbeVersion() error {
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if v := strings.TrimSpace(line); strings.HasPrefix(v, "v") {
-			z.Major, z.Minor, z.Patch, z.Tweak, err = parseVersion(v)
+			z.Major, z.Minor, z.Patch, err = parseVersion(v)
 			if err != nil {
 				return fmt.Errorf("%s version: %w", z.BinPath, err)
 			}
@@ -275,12 +274,11 @@ func (z *ZET) RequireCommand(t *testing.T, command string, reason string) {
 // RequireMinimumVersion needs the version set by ProbeVersion.
 func (z *ZET) RequireMinimumVersion(t *testing.T, version string, reason string) {
 	t.Helper()
-	major, minor, patch, tweak, err := parseVersion(version)
+	major, minor, patch, err := parseVersion(version)
 	require.NoError(t, err, "parse the needed ZET version")
 	olderThanNeeded := z.Major < major ||
 		(z.Major == major && z.Minor < minor) ||
-		(z.Major == major && z.Minor == minor && z.Patch < patch) ||
-		(z.Major == major && z.Minor == minor && z.Patch == patch && z.Tweak < tweak)
+		(z.Major == major && z.Minor == minor && z.Patch < patch)
 	if olderThanNeeded {
 		t.Skipf("needs ZET %s+ (%s); ZET is %s", version, reason, z.Version)
 	}

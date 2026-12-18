@@ -102,7 +102,7 @@ func (p *HttpProxy) DropClients() {
 }
 
 func (p *HttpProxy) StopListeningAndDropClients() {
-	require.NoError(p.t, p.listener.Close(), "close http proxy listener %s", p.Addr)
+	p.logUnlessClosed("close listener", p.listener.Close())
 	p.DropClients()
 	p.serving.Wait()
 }

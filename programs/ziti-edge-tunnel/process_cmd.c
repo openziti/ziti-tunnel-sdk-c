@@ -573,18 +573,8 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
     bool cmd_accepted = false;
     bool cmd_forces_save_file = true;
 
-    const char *proxy_override_source = get_proxy_override_source();
-    if (proxy_override_source != NULL && tnl_cmd->command == TunnelCommand_SetProxy) {
-        snprintf(dynamic_err, sizeof(dynamic_err), "the proxy is set with %s when ZET starts: %s cannot change it",
-                 proxy_override_source, TunnelCommands.name(tnl_cmd->command));
-        ZITI_LOG(WARN, "rejected %s: the proxy is set with %s", TunnelCommands.name(tnl_cmd->command), proxy_override_source);
-        result.error = dynamic_err;
-        cb(&result, ctx);
-        return true;
-    }
-
     if ((tnl_cmd->command == TunnelCommand_IdentityOnOff || tnl_cmd->command == TunnelCommand_AddIdentity) &&
-        waits_for_proxy_login()) {
+        is_waiting_for_proxy_login()) {
         ZITI_LOG(WARN, "rejected %s: waiting for SetProxy", TunnelCommands.name(tnl_cmd->command));
         result.error = "waiting for a proxy login: send it with SetProxy first";
         cb(&result, ctx);
@@ -658,7 +648,12 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
             tunnel_set_proxy req = {0};
             proxy_endpoint endpoint = {0};
             const char *refused;
-            if (tnl_cmd->data == NULL || parse_tunnel_set_proxy(&req, tnl_cmd->data, strlen(tnl_cmd->data)) < 0) {
+            const char *proxy_override_source = get_proxy_override_source();
+            if (proxy_override_source != NULL) {
+                snprintf(dynamic_err, sizeof(dynamic_err), "the proxy is set with %s when ZET starts: SetProxy cannot "
+                                                           "change it", proxy_override_source);
+                result.error = dynamic_err;
+            } else if (tnl_cmd->data == NULL || parse_tunnel_set_proxy(&req, tnl_cmd->data, strlen(tnl_cmd->data)) < 0) {
                 result.error = "invalid command";
             } else if (req.url == NULL || req.url[0] == '\0') {
                 if (req.username != NULL || req.password != NULL) {
@@ -668,7 +663,6 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
                     set_proxy_login_in_memory(false);
                     forget_proxy_login_sender();
                     connect_without_proxy();
-                    ZITI_LOG(INFO, "SetProxy removed the proxy");
                 }
             } else if ((refused = parse_set_proxy(&req, &endpoint, dynamic_err, sizeof(dynamic_err))) != NULL) {
                 result.error = (char *) refused;
@@ -677,12 +671,7 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
                 set_proxy_login_in_memory(req.username != NULL);
                 forget_proxy_login_sender();
                 connect_through_proxy(&endpoint);
-                if (req.username != NULL) {
-                    ZITI_LOG(INFO, "SetProxy %s:%s saved in config.json, its Username and Password kept until the "
-                                   "sender signs out", endpoint.host, endpoint.port);
-                } else {
-                    ZITI_LOG(INFO, "SetProxy %s:%s saved in config.json", endpoint.host, endpoint.port);
-                }
+                ZITI_LOG(INFO, "proxy is set to %s:%s", endpoint.host, endpoint.port);
             }
             if (result.error == NULL) {
                 send_tunnel_status("status");

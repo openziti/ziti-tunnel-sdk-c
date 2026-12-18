@@ -486,7 +486,7 @@ static void load_listed_identities() {
 
 static void load_identities_complete(uv_work_t * wr, int status) {
     identities_listed = true;
-    if (!waits_for_proxy_login()) {
+    if (!is_waiting_for_proxy_login()) {
         load_listed_identities();
     } else {
         ZITI_LOG(INFO, "identities wait for SetProxy");
@@ -555,27 +555,24 @@ static void resume_identities_waiting_for_proxy_login(void) {
 }
 
 void connect_through_proxy(const proxy_endpoint *endpoint) {
+    bool prev_waiting = is_waiting_for_proxy_login();
     set_connector_proxy(proxy_connector, endpoint);
-    if (get_proxy_state() == proxy_state_connected_without_proxy) {
-        set_proxy_state(proxy_state_connected);
-    }
-    if (!waits_for_proxy_login()) {
-        return;
-    }
     set_proxy_state(proxy_state_connecting);
-    resume_identities_waiting_for_proxy_login();
+    if (prev_waiting) {
+        resume_identities_waiting_for_proxy_login();
+    }
 }
 
 // with no proxy to accept a login, it is connected at once
 void connect_without_proxy(void) {
-    bool waited = waits_for_proxy_login();
+    bool prev_waiting = is_waiting_for_proxy_login();
     ZITI_LOG(INFO, "connecting to OpenZiti controller and edge routers with no proxy");
     set_connector_no_proxy(proxy_connector);
-    if (get_proxy_state() != proxy_state_connected && get_proxy_state() != proxy_state_connected_without_proxy) {
+    if (get_proxy_state() != proxy_state_connected) {
         send_proxy_event(event_connected, NULL);
     }
-    set_proxy_state(proxy_state_connected_without_proxy);
-    if (waited) {
+    set_proxy_state(proxy_state_connected);
+    if (prev_waiting) {
         resume_identities_waiting_for_proxy_login();
     }
 }
@@ -663,7 +660,7 @@ static void on_event(const base_event *ev) {
             }
 
             // the event of a context turned off to wait for a proxy login does not make it loaded
-            if (!waits_for_proxy_login()) {
+            if (!is_waiting_for_proxy_login()) {
                 id->Loaded = true;
             }
 
@@ -3711,7 +3708,7 @@ static CommandLine set_proxy_cmd = make_command("set_proxy",
                                                 " with any login in it. no url removes it and connects with no proxy\n"
                                                 "\t-u|--username\tproxy username, for a url with no login. kept in memory with"
                                                 " the password until the next start, or on Windows until the sender signs out or"
-                                                " leaves the console, then nothing connects through the proxy until the next set_proxy\n"
+                                                " disconnects, then nothing connects through the proxy until the next set_proxy\n"
                                                 "\t-p|--password\tproxy password, given with --username\n",
                                                 set_proxy_opts, send_message_to_tunnel_fn);
 static CommandLine update_tun_ip_cmd = make_command("update_tun_ip", "Update tun ip of the tunneler", "[-t <tunip>] [-p <prefixlength>] [-d <AddDNS>]",

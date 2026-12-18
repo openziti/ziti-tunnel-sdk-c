@@ -30,7 +30,7 @@ import (
 )
 
 func TestSetProxy(t *testing.T) {
-	state.zetClient.RequireMinimumVersion(t, "1.23.3.1", "the SetProxy command, in every build after v1.23.3")
+	state.zetClient.RequireCommand(t, "set_proxy", "the SetProxy command")
 	t.Run("savesProxyUrlAndKeepsLoginInMemory", savesProxyUrlAndKeepsLoginInMemory)
 	t.Run("rejectsInvalidProxyAndKeepsSavedProxy", rejectsInvalidProxyAndKeepsSavedProxy)
 	t.Run("cliSetsAndRemovesProxy", cliSetsAndRemovesProxy)
@@ -194,10 +194,7 @@ func savedProxyLoginConnectsAcrossRestart(t *testing.T) {
 		state.zetClient.WaitForProxyEvent(t, "connected")
 		state.zetClient.WaitForControllerEvent(t, "connected", idName)
 		require.Contains(t, proxy.Usernames()[connectsBeforeRestart:], login.Username)
-		zetLog, err := os.ReadFile(state.zetClient.LogFile())
-		require.NoError(t, err)
-		require.NotContains(t, string(zetLog), login.Password)
-		require.NotContains(t, string(zetLog), base64.StdEncoding.EncodeToString([]byte(login.Username+":"+login.Password)))
+		assertFileHasNoPasswords(t, state.zetClient.LogFile(), login)
 	})
 }
 
@@ -292,12 +289,7 @@ func savedLoginRejectedMidSessionWaitsForNewLogin(t *testing.T) {
 		state.zetClient.WaitForProxyEvent(t, "connected")
 		state.zetClient.WaitForControllerEvent(t, "connected", idName)
 		require.Contains(t, proxy.Usernames()[connectsAtRejection:], changedLogin.Username)
-		zetLog, err := os.ReadFile(state.zetClient.LogFile())
-		require.NoError(t, err)
-		require.NotContains(t, string(zetLog), login.Password)
-		require.NotContains(t, string(zetLog), base64.StdEncoding.EncodeToString([]byte(login.Username+":"+login.Password)))
-		require.NotContains(t, string(zetLog), changedLogin.Password)
-		require.NotContains(t, string(zetLog), base64.StdEncoding.EncodeToString([]byte(changedLogin.Username+":"+changedLogin.Password)))
+		assertFileHasNoPasswords(t, state.zetClient.LogFile(), login, changedLogin)
 	})
 }
 
@@ -370,7 +362,7 @@ func overridesRefuseSetProxy(t *testing.T) {
 		state.zetClient.Env = append(slices.Clone(env), "HTTP_PROXY=http://proxy_user:p%40ss@"+variableProxy.Addr)
 		restartUsesProxyOverrideAndRefusesSetProxy(t, idName, "HTTP_PROXY", variableProxy)
 		overriddenStatus := reconnectEventsAndWaitForStatus(t)
-		require.Equal(t, "http://proxy_user:****@"+variableProxy.Addr, overriddenStatus.Status.Proxy.Url)
+		require.Equal(t, &testutil.ProxyInfo{Url: "http://proxy_user:****@" + variableProxy.Addr}, overriddenStatus.Status.Proxy)
 
 		require.Len(t, savedProxy.Usernames(), connectsBeforeOverrides, "CONNECT reached the saved proxy")
 	})
@@ -464,6 +456,10 @@ func rejectedLoginStopsConnectsUntilNextLogin(t *testing.T) {
 		state.zetClient.WaitForProxyEvent(t, "connected")
 		state.zetClient.WaitForControllerEvent(t, "connected", idName)
 		require.Greater(t, len(proxy.Usernames()), connectsAtRejection)
+		accepted := reconnectEventsAndWaitForStatus(t)
+		require.Equal(t, &testutil.ProxyInfo{Url: proxy.Url()}, accepted.Status.Proxy)
+		acceptedIdentity := findIdentityInStatus(t, accepted, enrolled.Id.Identifier)
+		require.True(t, acceptedIdentity.Loaded, "Loaded after the proxy accepted the login")
 
 		setProxy(t, wrongLogin)
 		proxy.DropClients()
@@ -684,17 +680,18 @@ func assertNoControllerConnection(t *testing.T, idName string) {
 }
 
 func assertPasswordsNotExposed(t *testing.T, logins ...testutil.SetProxyData) {
-	var secrets []string
+	assertFileHasNoPasswords(t, state.zetClient.TunnelConfigPath(), logins...)
+	assertFileHasNoPasswords(t, state.zetClient.LogFile(), logins...)
+}
+
+// assertFileHasNoPasswords checks path for each password, plain and in the Basic header that carries it.
+func assertFileHasNoPasswords(t *testing.T, path string, logins ...testutil.SetProxyData) {
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
 	for _, login := range logins {
 		basicLogin := base64.StdEncoding.EncodeToString([]byte(login.Username + ":" + login.Password))
-		secrets = append(secrets, login.Password, basicLogin)
-	}
-	for _, path := range []string{state.zetClient.TunnelConfigPath(), state.zetClient.LogFile()} {
-		content, err := os.ReadFile(path)
-		require.NoError(t, err)
-		for _, secret := range secrets {
-			require.NotContains(t, string(content), secret, "file %s", path)
-		}
+		require.NotContains(t, string(content), login.Password, "file %s", path)
+		require.NotContains(t, string(content), basicLogin, "file %s", path)
 	}
 }
 
