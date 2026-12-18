@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "uv.h"
 #include "ziti/ziti.h"
 #include "ziti/ziti_tunnel.h"
@@ -416,6 +417,7 @@ static void load_identities(uv_work_t *wr) {
         int rc = uv_fs_scandir(wr->loop, &fs, config_dir, 0, NULL);
         if (rc < 0) {
             ZITI_LOG(ERROR, "failed to scan dir[%s]: %d/%s", config_dir, rc, uv_strerror(rc));
+            uv_fs_req_cleanup(&fs);
             return;
         }
         ZITI_LOG(TRACE, "scan dir %s, file count: %d", config_dir, rc);
@@ -423,6 +425,26 @@ static void load_identities(uv_work_t *wr) {
         uv_dirent_t file;
         while (uv_fs_scandir_next(&fs, &file) == 0) {
             ZITI_LOG(TRACE, "processing file: %s %d", file.name, rc);
+            // Some filesystems do not report directory-entry types. Check the file without following symbolic links.
+            if (file.type == UV_DIRENT_UNKNOWN) {
+                char path[MAXPATHLEN];
+                int path_len = snprintf(path, sizeof(path), "%s%c%s", config_dir, PATH_SEP, file.name);
+                if (path_len < 0 || (size_t)path_len >= sizeof(path)) {
+                    ZITI_LOG(WARN, "skipping identity file with a path that is too long: %s", file.name);
+                    continue;
+                }
+
+                uv_fs_t stat_req = {0};
+                int stat_rc = uv_fs_lstat(NULL, &stat_req, path, NULL);
+                if (stat_rc == 0 && (stat_req.statbuf.st_mode & S_IFMT) == S_IFREG) {
+                    file.type = UV_DIRENT_FILE;
+                }
+                uv_fs_req_cleanup(&stat_req);
+                if (stat_rc < 0) {
+                    ZITI_LOG(WARN, "failed to check identity file[%s]: %d/%s", path, stat_rc, uv_strerror(stat_rc));
+                    continue;
+                }
+            }
             if(file.type != UV_DIRENT_FILE) {
                 ZITI_LOG(DEBUG, "skipping file in config dir as it's not the proper type. type: %d. file: %s", file.type, file.name);
                 continue;
@@ -451,6 +473,7 @@ static void load_identities(uv_work_t *wr) {
                 LIST_INSERT_HEAD(&load_list, inst, _next);
             }
         }
+        uv_fs_req_cleanup(&fs);
     }
 }
 
