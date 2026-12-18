@@ -21,6 +21,8 @@
 #if _WIN32
 #include "windows/windows-scripts.h"
 #include "windows/windows-service.h"
+#include <service-utils.h>
+#include <wtsapi32.h>
 #endif
 
 #include "identity-utils.h"
@@ -28,6 +30,7 @@
 
 extern const ziti_tunnel_ctrl *CMD_CTRL;
 extern char *ipc_discriminator;
+extern bool started_by_scm;
 
 static uv_pipe_t cmd_server;
 
@@ -225,12 +228,111 @@ static void on_command_resp(const tunnel_result* result, void *ctx) {
     }
 }
 
+#if _WIN32
+struct set_proxy_sender_s {
+    struct ipc_conn_s *conn;
+    ULONG session_id;
+};
 
+static void on_set_proxy_resp(const tunnel_result *result, void *ctx) {
+    const struct set_proxy_sender_s *sender = ctx;
+    if (result->success && has_proxy_login_in_memory()) {
+        remember_proxy_login_sender(sender->session_id);
+    }
+    on_command_resp(result, sender->conn);
+}
+
+// a signed-in user's disconnected session still runs their app, which sends their login whenever ZET asks for one
+static bool is_session_connected(ULONG session_id) {
+    WTS_CONNECTSTATE_CLASS *state;
+    DWORD state_size;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session_id, WTSConnectState, (LPWSTR *) &state,
+                                     &state_size)) {
+        ZITI_LOG(ERROR, "WTSQuerySessionInformation of session %lu failed: error %lu", session_id, GetLastError());
+        return false;
+    }
+    bool connected = *state == WTSActive;
+    WTSFreeMemory(state);
+    return connected;
+}
+
+// the sender's sign-out or switch of user drops a login sent in Username and Password, so it is never kept without its
+// session
+static void process_set_proxy_command(struct ipc_conn_s *s, const tunnel_command *tnl_cmd) {
+    struct set_proxy_sender_s sender = {
+            .conn = s,
+    };
+    char err[256];
+    tunnel_set_proxy set_proxy = {0};
+    bool sends_login = tnl_cmd->data != NULL &&
+                       parse_tunnel_set_proxy(&set_proxy, tnl_cmd->data, strlen(tnl_cmd->data)) >= 0 &&
+                       set_proxy.username != NULL;
+    free_tunnel_set_proxy(&set_proxy);
+    uv_os_fd_t pipe_handle;
+    int rc = uv_fileno((const uv_handle_t *) &s->ipc, &pipe_handle);
+    if (rc != 0) {
+        snprintf(err, sizeof(err), "cannot tell which Windows session sent SetProxy: uv_fileno failed: %s",
+                 uv_strerror(rc));
+    } else if (!GetNamedPipeClientSessionId(pipe_handle, &sender.session_id)) {
+        snprintf(err, sizeof(err),
+                 "cannot tell which Windows session sent SetProxy: GetNamedPipeClientSessionId failed: error %lu",
+                 GetLastError());
+    } else if (sends_login && !is_session_connected(sender.session_id)) {
+        snprintf(err, sizeof(err),
+                 "SetProxy with a Username must come from a session a user is connected to: session %lu is not",
+                 sender.session_id);
+    } else {
+        // process_tunnel_commands answers SetProxy before it returns, so sender can live on the stack
+        process_tunnel_commands(tnl_cmd, on_set_proxy_resp, &sender);
+        return;
+    }
+    ZITI_LOG(ERROR, "%s", err);
+    tunnel_result resp = {
+            .success = false,
+            .error = err,
+            .code = IPC_ERROR,
+    };
+    on_command_resp(&resp, s);
+}
+#endif
+
+// masks the Password, and the password in the Url, that SetProxy carries in Data
+static void log_received_cmd(json_object *json) {
+    json_object *redacted = NULL;
+    if (json_object_deep_copy(json, &redacted, NULL) != 0) {
+        ZITI_LOG(ERROR, "received cmd not logged: json_object_deep_copy failed");
+        return;
+    }
+    json_object *data = json_object_object_get(redacted, "Data");
+    if (json_object_object_get(data, "Password") != NULL) {
+        json_object_object_add(data, "Password", json_object_new_string("****"));
+    }
+    const char *url = json_object_get_string(json_object_object_get(data, "Url"));
+    if (url != NULL) {
+        char *masked_url = url_with_scheme_and_masked_password(url);
+        if (masked_url == NULL) {
+            json_object_object_add(data, "Url", json_object_new_string("****"));
+        } else {
+            json_object_object_add(data, "Url", json_object_new_string(masked_url));
+        }
+        free(masked_url);
+    }
+    ZITI_LOG(DEBUG, "received cmd <%s>", json_object_to_json_string(redacted));
+    json_object_put(redacted);
+}
 
 static void process_ipc_command(struct ipc_conn_s *s, json_object *json) {
     tunnel_command tnl_cmd = {0};
     if (tunnel_command_from_json(&tnl_cmd, json) >= 0) {
+        log_received_cmd(json);
         s->cmds += 1;
+#if _WIN32
+        if (tnl_cmd.command == TunnelCommand_SetProxy && started_by_scm) {
+            process_set_proxy_command(s, &tnl_cmd);
+            free_tunnel_command(&tnl_cmd);
+            return;
+        }
+#endif
         // process_tunnel_commands is used to update the log level and the tun ip information in the config file through IPC command.
         // So when the user restarts the tunnel, the new values will be taken.
         // The config file can be modified only from ziti-edge-tunnel.c file.
@@ -267,8 +369,6 @@ static void on_cmd(uv_stream_t *s, ssize_t len, const uv_buf_t *b)
         close_ipc(ipc_client, uv_strerror((int)len));
         ZITI_LOG(DEBUG, "IPC client connection closed, count: %d", sizeof_ipc_clients_list());
     } else {
-        ZITI_LOG(DEBUG, "received cmd <%.*s>", (int) len, b->base);
-
         json_tokener *parser = s->data;
 
         size_t processed = 0;
@@ -281,9 +381,9 @@ static void on_cmd(uv_stream_t *s, ssize_t len, const uv_buf_t *b)
                 json_object_put(json);
                 json_tokener_reset(parser);
             } else if (json_tokener_get_error(parser) != json_tokener_continue) {
-                ZITI_LOG(ERROR, "failed to parse json command: %s, received[%.*s]",
-                         json_tokener_error_desc(json_tokener_get_error(parser)),
-                         (int) len, b->base);
+                // the bytes may hold a SetProxy password, so they are not logged
+                ZITI_LOG(ERROR, "failed to parse json command: %s",
+                         json_tokener_error_desc(json_tokener_get_error(parser)));
                 close_ipc(ipc_client, "failed to parse JSON");
                 break;
             }

@@ -90,7 +90,7 @@ func cliEnrollsWithValidJwt(t *testing.T) {
 		require.NoError(t, os.WriteFile(jwtPath, []byte(jwt), 0o600), "write jwt")
 		idPath := filepath.Join(dir, idName+".json")
 
-		out, err := runEnroll(t, "--jwt", jwtPath, "--identity", idPath)
+		out, err := runZet(t, "enroll", "--jwt", jwtPath, "--identity", idPath)
 		requireNotSignalled(t, err, out)
 		require.NoError(t, err, "enroll exited non-zero\n%s", out)
 
@@ -107,21 +107,21 @@ func cliEnrollRejectsMalformedJwt(t *testing.T) {
 		require.NoError(t, os.WriteFile(jwtPath, []byte(malformedJwt), 0o600), "write jwt")
 		idPath := filepath.Join(dir, "malformed.json")
 
-		out, err := runEnroll(t, "--jwt", jwtPath, "--identity", idPath)
+		out, err := runZet(t, "enroll", "--jwt", jwtPath, "--identity", idPath)
 		requireNotSignalled(t, err, out)
 		require.Error(t, err, "enroll accepted a malformed token\n%s", out)
 		require.NoFileExists(t, idPath, "enroll wrote an identity file for a malformed token")
 	})
 }
 
-// runEnroll runs the tunneler's enroll subcommand and returns its combined output.
-func runEnroll(t *testing.T, args ...string) (string, error) {
+// runZet runs the tunneler binary with args and returns its combined output.
+func runZet(t *testing.T, args ...string) (string, error) {
 	bin := state.zetClient.BinPath
 	require.FileExists(t, bin, "ziti-edge-tunnel binary")
 
-	cmd := exec.Command(bin, append([]string{"enroll"}, args...)...)
+	cmd := exec.Command(bin, args...)
 	out, err := cmd.CombinedOutput()
-	t.Logf("%s enroll %s -> %v", filepath.Base(bin), strings.Join(args, " "), err)
+	t.Logf("%s %s -> %v", filepath.Base(bin), strings.Join(args, " "), err)
 	return string(out), err
 }
 
