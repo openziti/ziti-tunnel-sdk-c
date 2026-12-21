@@ -501,7 +501,14 @@ static void on_dns_update_time(uv_timer_t *t) {
     dns_maintainer.update_running = true;
 }
 static void do_dns_update(uv_loop_t *loop, int delay) {
-    uv_timer_start(&dns_maintainer.update_timer, on_dns_update_time, delay, 0);
+    uv_timer_t *timer = &dns_maintainer.update_timer;
+    bool later_update_due = uv_is_active((uv_handle_t *) timer) && uv_timer_get_due_in(timer) > (uint64_t) delay;
+    if (later_update_due) {
+        // as after a link event: that one still runs then, to read the settled state, and this one runs now
+        on_dns_update_time(timer);
+    } else {
+        uv_timer_start(timer, on_dns_update_time, delay, 0);
+    }
 }
 
 void nl_alloc(uv_handle_t *h, size_t req, uv_buf_t *b) {
