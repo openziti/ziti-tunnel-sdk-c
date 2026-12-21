@@ -23,6 +23,7 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <stdarg.h>
+#include <strings.h>
 #include <unistd.h>
 #include <systemd/sd-bus-protocol.h>
 #include <systemd/sd-daemon.h>
@@ -42,7 +43,7 @@
 #define RET_ON_FAIL(bool_func) do{if (!(bool_func)) return;} while(0)
 
 static int sd_bus_is_acquired_name(sd_bus *bus, const char *bus_name);
-static int detect_systemd_resolved_routing_domain_wildcard(sd_bus *bus, int32_t ifindex);
+static int detect_systemd_resolved_routing_domain_wildcard(sd_bus *bus, int32_t ifindex, const char **names);
 static bool set_systemd_resolved_link_setting(sd_bus *bus, const char *tun, const char *method, const char *method_type, ...);
 
 // libsystemd prototypes
@@ -235,7 +236,23 @@ static int sd_bus_is_acquired_name(sd_bus *bus, const char* bus_name) {
     return found;
 }
 
-static int detect_systemd_resolved_routing_domain_wildcard(sd_bus *bus, int32_t ifindex) {
+// name is domain or below it
+static bool is_within(const char *name, const char *domain) {
+    size_t n = strlen(name), d = strlen(domain);
+    return n >= d && strcasecmp(name + n - d, domain) == 0 && (n == d || name[n - d - 1] == '.');
+}
+
+static bool is_tun_link(int32_t ifindex) {
+    char name[IF_NAMESIZE];
+    char path[64];
+    if (ifindex == 0 || if_indextoname(ifindex, name) == NULL) return false;
+    snprintf(path, sizeof(path), "/sys/class/net/%s/tun_flags", name);
+    return access(path, F_OK) == 0;
+}
+
+// Also removes from names those that another link routes, as within one of its domains or with "~.": resolved
+// asks that link for the names below them, and ziti would not. The domains of another tun are another tunneler's.
+static int detect_systemd_resolved_routing_domain_wildcard(sd_bus *bus, int32_t ifindex, const char **names) {
     _cleanup_(sd_bus_message_unrefp_f) sd_bus_message *reply = NULL;
     _cleanup_(sd_bus_error_free_wrapper) sd_bus_error error = SD_BUS_ERROR_NULL;
 
@@ -277,6 +294,18 @@ static int detect_systemd_resolved_routing_domain_wildcard(sd_bus *bus, int32_t 
         // We must exhaust all container members before exiting the container.
         if ((domain.ifindex != ifindex) && (strcmp(domain.name, ".") == 0) && (domain.is_routing_only == 1)) {
             routing_only_wildcard_set = 0;
+        }
+        bool other_link = domain.ifindex != ifindex && !is_tun_link(domain.ifindex);
+        if (other_link) {
+            size_t remaining = 0;
+            for (size_t i = 0; names[i] != NULL; i++) {
+                if (strcmp(domain.name, ".") == 0 || is_within(names[i], domain.name)) {
+                    ZITI_LOG(DEBUG, "Leaving %s out of the routing domains: link %d routes %s", names[i], domain.ifindex, domain.name);
+                } else {
+                    names[remaining++] = names[i];
+                }
+            }
+            names[remaining] = NULL;
         }
     }
 
@@ -417,37 +446,89 @@ bool try_libsystemd_resolver(const char *tun_name) {
     return false;
 }
 
-static bool is_tun_link(int32_t ifindex) {
-    char name[IF_NAMESIZE];
-    char path[64];
-    if (ifindex == 0 || if_indextoname(ifindex, name) == NULL) return false;
-    snprintf(path, sizeof(path), "/sys/class/net/%s/tun_flags", name);
-    return access(path, F_OK) == 0;
+static int get_link_property(sd_bus *bus, int32_t ifindex, const char *member, const char *type,
+                             sd_bus_error *error, sd_bus_message **reply) {
+    _cleanup_(sd_bus_message_unrefp_f) sd_bus_message *link = NULL;
+    const char *path = NULL;
+    int r = sd_bus_call_method_f(bus, RESOLVED_DBUS_NAME, RESOLVED_DBUS_PATH, RESOLVED_DBUS_MANAGER_INTERFACE,
+                                 "GetLink", error, &link, "i", ifindex);
+    if (r >= 0) r = sd_bus_message_read_f(link, "o", &path);
+    if (r >= 0) r = sd_bus_get_property_f(bus, RESOLVED_DBUS_NAME, path, RESOLVED_DBUS_LINK_INTERFACE, member, error, reply, type);
+    return r;
 }
 
-// The servers resolved asks for names without a routing domain, leaving out those of TUN links: another
-// ziti tunnel would forward the names back. Returns their number, or a negative error.
+// Whether resolved asks the servers of a link for the names no routing domain claims. Before 240, which has
+// no DefaultRoute property, those are the links without routing-only domains, or with "~.".
+static bool is_default_route_link(sd_bus *bus, int32_t ifindex) {
+    _cleanup_(sd_bus_message_unrefp_f) sd_bus_message *reply = NULL;
+    _cleanup_(sd_bus_message_unrefp_f) sd_bus_message *domains = NULL;
+    int default_route = 1;
+    if (get_link_property(bus, ifindex, "DefaultRoute", "b", NULL, &reply) >= 0 &&
+        sd_bus_message_read_f(reply, "b", &default_route) >= 0) {
+        return default_route;
+    }
+
+    if (get_link_property(bus, ifindex, "Domains", "a(sb)", NULL, &domains) < 0 ||
+        sd_bus_message_enter_container_f(domains, SD_BUS_TYPE_ARRAY, "(sb)") < 0) {
+        return true;
+    }
+    const char *name;
+    int routing_only;
+    bool routing_domains = false;
+    while (sd_bus_message_read_f(domains, "(sb)", &name, &routing_only) > 0) {
+        if (routing_only && strcmp(name, ".") == 0) return true;
+        routing_domains |= routing_only;
+    }
+    return !routing_domains;
+}
+
+// Whether resolved asks the servers of a link, or the global ones for ifindex 0, in clear text.
+// The mode of a link is the effective one; a resolved without DNS over TLS has no property.
+static bool is_plain_dns(sd_bus *bus, int32_t ifindex) {
+    _cleanup_(sd_bus_message_unrefp_f) sd_bus_message *reply = NULL;
+    _cleanup_(sd_bus_error_free_wrapper) sd_bus_error error = SD_BUS_ERROR_NULL;
+    const char *mode = "";
+    int r = ifindex == 0 ?
+            sd_bus_get_property_f(bus, RESOLVED_DBUS_NAME, RESOLVED_DBUS_PATH, RESOLVED_DBUS_MANAGER_INTERFACE,
+                                  "DNSOverTLS", &error, &reply, "s") :
+            get_link_property(bus, ifindex, "DNSOverTLS", "s", &error, &reply);
+    if (r >= 0) r = sd_bus_message_read_f(reply, "s", &mode);
+    if (r < 0) return sd_bus_error_has_name_f(&error, SD_BUS_ERROR_UNKNOWN_PROPERTY);
+    return strcmp(mode, "no") == 0;
+}
+
+// The servers resolved asks in clear text for names without a routing domain, as ziti forwards them, leaving out
+// those of TUN links: another ziti tunnel would forward the names back. Returns their number, or a negative error.
 int systemd_resolved_dns_servers(char servers[][INET6_ADDRSTRLEN], int max) {
     _cleanup_(sd_bus_flush_close_unrefp_f) sd_bus *bus = NULL;
     _cleanup_(sd_bus_message_unrefp_f) sd_bus_message *reply = NULL;
-    _cleanup_(sd_bus_error_free_wrapper) sd_bus_error error = SD_BUS_ERROR_NULL;
 
     int n = 0;
     int r = sd_bus_open_system_f(&bus);
-    if (r >= 0) r = sd_bus_get_property_f(bus, RESOLVED_DBUS_NAME, RESOLVED_DBUS_PATH, RESOLVED_DBUS_MANAGER_INTERFACE,
-                                          "DNS", &error, &reply, "a(iiay)");
-    if (r >= 0) r = sd_bus_message_enter_container_f(reply, SD_BUS_TYPE_ARRAY, "(iiay)");
-    while (r >= 0 && (r = sd_bus_message_enter_container_f(reply, SD_BUS_TYPE_STRUCT, "iiay")) > 0) {
+    // DNSEx (246) also has the port
+    bool ex = r >= 0 && sd_bus_get_property_f(bus, RESOLVED_DBUS_NAME, RESOLVED_DBUS_PATH, RESOLVED_DBUS_MANAGER_INTERFACE,
+                                              "DNSEx", NULL, &reply, "a(iiayqs)") >= 0;
+    if (r >= 0 && !ex) r = sd_bus_get_property_f(bus, RESOLVED_DBUS_NAME, RESOLVED_DBUS_PATH, RESOLVED_DBUS_MANAGER_INTERFACE,
+                                                 "DNS", NULL, &reply, "a(iiay)");
+    if (r >= 0) r = sd_bus_message_enter_container_f(reply, SD_BUS_TYPE_ARRAY, ex ? "(iiayqs)" : "(iiay)");
+    while (r >= 0 && (r = sd_bus_message_enter_container_f(reply, SD_BUS_TYPE_STRUCT, ex ? "iiayqs" : "iiay")) > 0) {
         int32_t ifindex, family;
         const void *addr = NULL;
         size_t len = 0;
+        uint16_t port = 0;
+        const char *server_name = NULL;
         r = sd_bus_message_read_f(reply, "ii", &ifindex, &family);
         if (r >= 0) r = sd_bus_message_read_array_f(reply, 'y', &addr, &len);
+        if (r >= 0 && ex) r = sd_bus_message_read_f(reply, "qs", &port, &server_name);
         if (r >= 0) r = sd_bus_message_exit_container_f(reply);
-        if (r < 0 || n == max || is_tun_link(ifindex)) continue;
-        // a link-local address needs a scope that ziti_dns cannot take
-        if ((family == AF_INET && len == 4) ||
-            (family == AF_INET6 && len == 16 && !IN6_IS_ADDR_LINKLOCAL((const struct in6_addr *) addr))) {
+        if (r < 0) break;
+        // ziti_dns forwards to port 53, and a link-local address needs a scope it cannot take
+        bool usable = (port == 0 || port == 53) &&
+                      ((family == AF_INET && len == 4) ||
+                       (family == AF_INET6 && len == 16 && !IN6_IS_ADDR_LINKLOCAL((const struct in6_addr *) addr)));
+        if (!usable || n == max || is_tun_link(ifindex)) continue;
+        bool asked = (ifindex == 0 || is_default_route_link(bus, ifindex)) && is_plain_dns(bus, ifindex);
+        if (asked) {
             inet_ntop(family, addr, servers[n++], INET6_ADDRSTRLEN);
         }
     }
@@ -510,9 +591,14 @@ static int set_link_default_route(sd_bus *bus, const char *tun, int32_t ifindex,
 
 // set by dns_update_systemd_resolved, read on the same thread right after it
 static bool routing_domains_rejected;
+static bool routing_domains_set;
 
 bool systemd_resolved_routing_domains_rejected(void) {
     return routing_domains_rejected;
+}
+
+bool systemd_resolved_routing_domains_set(void) {
+    return routing_domains_set;
 }
 
 void dns_update_systemd_resolved(const char *tun, unsigned int ifindex, const char *addr, const char *const *domains) {
@@ -545,14 +631,19 @@ void dns_update_systemd_resolved(const char *tun, unsigned int ifindex, const ch
     RET_ON_FAIL(set_systemd_resolved_link_setting(bus, tun, "SetLinkDNSSEC", "is", ifindex, "no"));
     RET_ON_FAIL(set_systemd_resolved_link_setting(bus, tun, "SetLinkDNS", "ia(iay)", ifindex, 1, AF_INET, 4, ay[0], ay[1], ay[2], ay[3]));
 
-    r = detect_systemd_resolved_routing_domain_wildcard(bus, ifindex);
+    size_t n = 0;
+    while (domains[n] != NULL) n++;
+    const char *names[n + 1];
+    memcpy(names, domains, sizeof(names));
+
+    r = detect_systemd_resolved_routing_domain_wildcard(bus, ifindex, names);
 
     if (r < 0) {
         ZITI_LOG(ERROR, "Error detecting systemd-resolved domain configuration: %s", strerror(-r));
         return;
     }
-    size_t n = 0;
-    while (domains != NULL && domains[n] != NULL) n++;
+    n = 0;
+    while (names[n] != NULL) n++;
 
     // Other names reach ziti only as a default route, and it answers them only through a configured
     // upstream. A fallback upstream serves just the names below the routing domains.
@@ -568,7 +659,7 @@ void dns_update_systemd_resolved(const char *tun, unsigned int ifindex, const ch
         ZITI_LOG(INFO, "Setting %zu routing only domains%s on interface: %s", n, wildcard ? " and the wildcard" : "", tun);
         // routing-only domains take the default route away from a link unless it is set, which resolved
         // before 240 cannot do; there the link keeps it only through the wildcard
-        bool kept = set_systemd_resolved_link_domains(bus, tun, ifindex, domains, wildcard);
+        bool kept = set_systemd_resolved_link_domains(bus, tun, ifindex, names, wildcard);
         int set = kept ? set_link_default_route(bus, tun, ifindex, default_route) : -1;
         if (set < 0 || (set == 0 && default_route && !wildcard)) {
             // e.g. more names than resolved takes per link
@@ -578,6 +669,7 @@ void dns_update_systemd_resolved(const char *tun, unsigned int ifindex, const ch
             wildcard = (r == 0);
         }
     }
+    routing_domains_set = n > 0;
     if (n == 0) {
         RET_ON_FAIL(set_systemd_resolved_link_domains(bus, tun, ifindex, NULL, wildcard));
         set_link_default_route(bus, tun, ifindex, true); // undoes a previous update; missing before 240

@@ -61,6 +61,12 @@ static void dns_update_systemd_resolve(const char* tun, unsigned int ifindex, co
 static void (*dns_updater)(const char* tun, unsigned int ifindex, const char* addr, const char *const *domains);
 static uv_once_t dns_updater_init;
 
+// the system's DNS servers, as resolved has them
+struct dns_servers {
+    int count;
+    char addr[MAX_FALLBACK_DNS][INET6_ADDRSTRLEN];
+};
+
 static struct {
     char tun_name[IFNAMSIZ];
     uint32_t dns_ip;
@@ -71,11 +77,11 @@ static struct {
     // intercepted names, NULL-terminated. Only the loop uses it: each update takes a copy.
     char **domains;
 
-    // the system's DNS servers, ziti_dns's fallback upstream while there are routing domains
-    struct dns_servers {
-        int count;
-        char addr[MAX_FALLBACK_DNS][INET6_ADDRSTRLEN];
-    } fallback;
+    // ziti_dns's fallback upstream while there are routing domains
+    struct dns_servers fallback;
+
+    // the last update set routing domains on the link, which may be fewer than the names asked for
+    bool domains_set;
 
     // resolved could not take the routing domains, so they are left out until restart
     bool domains_rejected;
@@ -91,6 +97,7 @@ struct dns_update {
     bool want_servers;
     bool read_servers;
     bool domains_rejected;
+    bool domains_set;
     struct dns_servers servers;
 };
 
@@ -254,16 +261,12 @@ static void collect_name(const char *name, void *ctx) {
     model_map_set(ctx, domain, (void *) 1); // a hostname and a wildcard over it are one domain
 }
 
-static bool has_domains(char **domains) {
-    return domains != NULL && domains[0] != NULL;
-}
-
 // ziti forwards to the system's servers only while there are routing domains, for the names below them.
 // Without domains the tun is a default route, and ziti refuses what it does not intercept.
 static void apply_fallback_upstream(uv_loop_t *loop) {
     tunnel_upstream_dns dns[MAX_FALLBACK_DNS] = {0};
     tunnel_upstream_dns *list[MAX_FALLBACK_DNS + 1] = {0};
-    for (int i = 0; has_domains(dns_maintainer.domains) && i < dns_maintainer.fallback.count; i++) {
+    for (int i = 0; dns_maintainer.domains_set && i < dns_maintainer.fallback.count; i++) {
         dns[i].host = dns_maintainer.fallback.addr[i];
         list[i] = &dns[i];
     }
@@ -307,14 +310,8 @@ static void refresh_dns_domains(uv_loop_t *loop) {
         return;
     }
 
-    char **old = dns_maintainer.domains;
+    free_strv(dns_maintainer.domains);
     dns_maintainer.domains = domains;
-    bool had_domains = has_domains(old);
-    free_strv(old);
-
-    if (had_domains != has_domains(domains)) {
-        apply_fallback_upstream(loop);
-    }
     do_dns_update(loop, 0);
 }
 
@@ -431,6 +428,7 @@ static void set_dns(uv_work_t *wr) {
     // which forwards them to the system's DNS servers
     if (dns_updater == dns_update_systemd_resolved) {
         update->domains_rejected = systemd_resolved_routing_domains_rejected();
+        update->domains_set = systemd_resolved_routing_domains_set();
         if (update->want_servers && !update->domains_rejected) {
             int n = systemd_resolved_dns_servers(update->servers.addr, MAX_FALLBACK_DNS);
             update->read_servers = n >= 0;
@@ -456,18 +454,21 @@ static void set_fallback_dns(uv_loop_t *loop, const struct dns_servers *servers)
 
 static void after_set_dns(uv_work_t *wr, int status) {
     ZITI_LOG(DEBUG, "DNS update: %d", status);
+    uv_loop_t *loop = wr->loop;
     struct dns_update *update = wr->data;
-    if (status == 0 && update->domains_rejected && !dns_maintainer.domains_rejected) {
-        // without the domains ziti is a default route again, so it must refuse what it does not intercept
-        dns_maintainer.domains_rejected = true;
-        const struct dns_servers none = {0};
-        set_fallback_dns(wr->loop, &none);
-        refresh_dns_domains(wr->loop);
-    } else if (status == 0 && update->read_servers) {
-        set_fallback_dns(wr->loop, &update->servers);
+    if (status == 0) {
+        if (update->domains_set != dns_maintainer.domains_set) {
+            dns_maintainer.domains_set = update->domains_set;
+            apply_fallback_upstream(loop);
+        }
+        if (update->domains_rejected && !dns_maintainer.domains_rejected) {
+            dns_maintainer.domains_rejected = true; // the names stay out until restart
+            refresh_dns_domains(loop);
+        } else if (update->read_servers) {
+            set_fallback_dns(loop, &update->servers);
+        }
     }
 
-    uv_loop_t *loop = wr->loop;
     free_strv(update->domains);
     free(update);
     free(wr);
