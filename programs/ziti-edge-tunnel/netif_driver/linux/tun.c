@@ -442,14 +442,9 @@ static void set_fallback_dns(uv_loop_t *loop, const struct dns_servers *servers)
     if (memcmp(servers, &dns_maintainer.fallback, sizeof(*servers)) == 0) {
         return;
     }
-    bool had_servers = dns_maintainer.fallback.count > 0;
     dns_maintainer.fallback = *servers;
     apply_fallback_upstream(loop);
-
-    // the routing domains need somewhere to forward the names below them
-    if (had_servers != (servers->count > 0)) {
-        refresh_dns_domains(loop);
-    }
+    refresh_dns_domains(loop); // the routing domains need somewhere to forward the names below them
 }
 
 static void after_set_dns(uv_work_t *wr, int status) {
@@ -490,14 +485,7 @@ static void on_dns_update_time(uv_timer_t *t) {
     update->domains = copy_strv(dns_maintainer.domains);
     update->want_servers = !dns_maintainer.domains_rejected && !ziti_dns_has_upstream();
     wr->data = update;
-    int rc = uv_queue_work(t->loop, wr, set_dns, after_set_dns);
-    if (rc != 0) {
-        ZITI_LOG(WARN, "could not queue DNS update: %s", uv_strerror(rc));
-        free_strv(update->domains);
-        free(update);
-        free(wr);
-        return;
-    }
+    uv_queue_work(t->loop, wr, set_dns, after_set_dns);
     dns_maintainer.update_running = true;
 }
 static void do_dns_update(uv_loop_t *loop, int delay) {
