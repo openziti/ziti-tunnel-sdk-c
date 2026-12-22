@@ -29,6 +29,7 @@
 #include <ziti/ziti_dns.h>
 #include "ziti/ziti_tunnel_cbs.h"
 #include "ziti_hosting.h"
+#include "underlay_addr.h"
 #include "ziti_instance.h"
 #include "../ziti-tunnel/tunnel_l2.h"
 #include "lwip/err.h"
@@ -408,6 +409,16 @@ void * ziti_sdk_c_dial(const void *intercept_ctx, struct io_ctx_s *io) {
 
     dial_opts.app_data_sz = json_len;
     dial_opts.app_data = app_data_json;
+
+    // underlay addresses of the intercepted connection, reported in circuit events (IP intercepts
+    // only); one that doesn't parse stays AF_UNSPEC and is left out
+    struct sockaddr_storage local_addr, remote_addr;
+    if (zi_ctx->cfg_desc->cfgtype != L2_INTERCEPT_CFG_V1) {
+        underlay_sockaddr_from_tunnel_addr(get_intercepted_address(io->tnlr_io), &local_addr);
+        underlay_sockaddr_from_tunnel_addr(get_client_address(io->tnlr_io), &remote_addr);
+        dial_opts.local_addr = (const struct sockaddr *) &local_addr;
+        dial_opts.remote_addr = (const struct sockaddr *) &remote_addr;
+    }
 
     ZITI_LOG(DEBUG, "service[%s] app_data_json[%zd]='%.*s'", zi_ctx->service_name, dial_opts.app_data_sz, (int)dial_opts.app_data_sz, (char *) dial_opts.app_data);
     int rc = ziti_dial_with_options(ziti_io_ctx->ziti_conn, zi_ctx->service_name, &dial_opts, on_ziti_connect, on_ziti_data);
