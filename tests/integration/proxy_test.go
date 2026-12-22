@@ -201,8 +201,8 @@ func savedProxyLoginConnectsAcrossRestart(t *testing.T) {
 func proxyLoginInMemoryEndsAtRestart(t *testing.T) {
 	testutil.RunWithTimeoutOf(t, 45*time.Second, func(t *testing.T) {
 		idName := "test_proxy_login_in_memory_restart"
-		t.Cleanup(func() { clearProxyAndRestart(t) })
 		enrolled := enrollThroughNoProxy(t, idName)
+		t.Cleanup(func() { clearProxyAndRestart(t) })
 		login := testutil.SetProxyData{Username: "test_proxy_user", Password: "test-proxy-Passw0rd-7311"}
 		proxy := testutil.StartHttpProxyRequiringLogin(t, login.Username+":"+login.Password)
 		login.Url = proxy.Url()
@@ -396,6 +396,8 @@ func loginWaitsThenConnects(t *testing.T) {
 		onResp.AssertFail(500, "waiting for a proxy login: send it with SetProxy first")
 		offResp := state.zetClient.IdentityOnOff(t, enrolled.Id.Identifier, false)
 		offResp.AssertFail(500, "waiting for a proxy login: send it with SetProxy first")
+		removeResp := state.zetClient.RemoveIdentity(t, enrolled.Id.Identifier)
+		removeResp.AssertFail(500, "waiting for a proxy login: send it with SetProxy first")
 
 		setProxy(t, login)
 		state.zetClient.WaitForProxyEvent(t, "connected")
@@ -437,8 +439,8 @@ func cliLoginConnects(t *testing.T) {
 func rejectedLoginStopsConnectsUntilNextLogin(t *testing.T) {
 	testutil.RunWithTimeoutOf(t, 60*time.Second, func(t *testing.T) {
 		idName := "test_proxy_rejected"
-		t.Cleanup(func() { clearProxyAndRestart(t) })
 		enrolled := enrollThroughNoProxy(t, idName)
+		t.Cleanup(func() { clearProxyAndRestart(t) })
 		login := testutil.SetProxyData{Username: "test_proxy_user", Password: "test-proxy-Passw0rd-7311"}
 		proxy := testutil.StartHttpProxyRequiringLogin(t, login.Username+":"+login.Password)
 		login.Url = proxy.Url()

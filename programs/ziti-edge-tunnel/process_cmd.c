@@ -573,8 +573,10 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
     bool cmd_accepted = false;
     bool cmd_forces_save_file = true;
 
-    if ((tnl_cmd->command == TunnelCommand_IdentityOnOff || tnl_cmd->command == TunnelCommand_AddIdentity) &&
-        is_waiting_for_proxy_login()) {
+    bool changes_identity = tnl_cmd->command == TunnelCommand_IdentityOnOff ||
+                            tnl_cmd->command == TunnelCommand_AddIdentity ||
+                            tnl_cmd->command == TunnelCommand_RemoveIdentity;
+    if (changes_identity && is_waiting_for_proxy_login()) {
         ZITI_LOG(WARN, "rejected %s: waiting for SetProxy", TunnelCommands.name(tnl_cmd->command));
         result.error = "waiting for a proxy login: send it with SetProxy first";
         cb(&result, ctx);

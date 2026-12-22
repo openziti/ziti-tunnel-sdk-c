@@ -78,7 +78,7 @@ Identities stay disconnected while the tunneler waits for `set_proxy`. It waits:
 
 A proxy that needs no login keeps working across sign-outs and disconnects.
 
-While it waits, adding an identity and turning an identity on or off fail with:
+While it waits, adding, removing, and turning an identity on or off fail with:
 
 ```text
 waiting for a proxy login: send it with SetProxy first
