@@ -49,6 +49,8 @@ set(ZITI_INSTANCE_COMMON
         process_cmd.c
         ipc_cmd.c
         ipc_event.c
+        include/proxy-connector.h
+        proxy-connector.c
 )
 if (WIN32)
     set(ZITI_INSTANCE_OS
@@ -131,6 +133,9 @@ target_link_libraries(ziti-edge-tunnel
         PUBLIC ${tun_lib}
         PUBLIC subcommand ${getopt}
         )
+if (WIN32)
+    target_link_libraries(ziti-edge-tunnel PRIVATE wtsapi32)
+endif ()
 
 
 BUNDLE_COMP(ziti-edge-tunnel)

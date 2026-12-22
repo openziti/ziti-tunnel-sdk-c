@@ -42,6 +42,12 @@ type SetLogLevelData struct {
 	Level string `json:"Level"`
 }
 
+type SetProxyData struct {
+	Url      string `json:"Url,omitempty"`
+	Username string `json:"Username,omitempty"`
+	Password string `json:"Password,omitempty"`
+}
+
 type ZitiDumpData struct {
 	Identifier string `json:"Identifier,omitempty"`
 }
@@ -198,6 +204,11 @@ type SetLogLevelFunction struct {
 type SetInterceptOnlyFunction struct {
 	ServiceFunction
 	Data any `json:"Data"`
+}
+
+type SetProxyFunction struct {
+	ServiceFunction
+	Data SetProxyData `json:"Data"`
 }
 
 type ZitiDumpFunction struct {
@@ -357,6 +368,7 @@ type Identity struct {
 	Identifier       string    `json:"Identifier"`
 	FingerPrint      string    `json:"FingerPrint"`
 	Active           bool      `json:"Active"`
+	Loaded           bool      `json:"Loaded"`
 	NeedsExtAuth     bool      `json:"NeedsExtAuth"`
 	ExtAuthProviders []string  `json:"ExtAuthProviders"`
 	MfaEnabled       bool      `json:"MfaEnabled"`
@@ -380,8 +392,15 @@ type TunnelStatus struct {
 	L2Enabled      bool           `json:"L2Enabled"`
 	InterceptOnly  bool           `json:"InterceptOnly"`
 	PcapInterface  string         `json:"PcapInterface"`
+	Proxy          *ProxyInfo     `json:"Proxy"`
 	TapInfo        TapInfo        `json:"TapInfo"`
 	ConfigDir      string         `json:"ConfigDir"`
+}
+
+type ProxyInfo struct {
+	Url                string `json:"Url"`
+	ProxyAuthRequired  bool   `json:"ProxyAuthRequired"`
+	ProxyLoginRejected bool   `json:"ProxyLoginRejected"`
 }
 
 type MFAEnrollment struct {
@@ -413,6 +432,7 @@ type ExtAuth struct {
 //       MfaEvent         { Successful, Error, ProvisioningUrl, RecoveryCodes }
 //       BulkServiceEvent { AddedServices, RemovedServices }
 //     TunnelStatusEvent : StatusEvent { Status }
+//       ProxyEvent       { Error }
 // ---------------------------------------------------------------------------
 
 // StatusEvent is the base shape for daemon events.
@@ -455,6 +475,13 @@ type MfaEvent struct {
 type TunnelStatusEvent struct {
 	StatusEvent
 	Status TunnelStatus `json:"Status"`
+}
+
+// ProxyEvent is Op:"proxy" with Action proxy_auth_required, connected, or login_rejected,
+// which carries Error.
+type ProxyEvent struct {
+	ActionEvent
+	Error string `json:"Error"`
 }
 
 type Service struct {

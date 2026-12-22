@@ -16,6 +16,7 @@
 #include <ziti/ziti_log.h>
 #include <ziti/ziti_tunnel_cbs.h>
 
+#include "config-utils.h"
 #include "identity-utils.h"
 #include "instance-config.h"
 
@@ -531,6 +532,36 @@ static void process_update_l2_options_cmd(const char *cmd_json, tunnel_result *r
     free_tunnel_l2_options(&l2_opts);
 }
 
+// the refusal returned may point into err
+static const char *parse_set_proxy(const tunnel_set_proxy *req, proxy_endpoint *endpoint, char *err, size_t err_len) {
+    if (req->password != NULL && req->username == NULL) {
+        return "SetProxy takes Password only with Username";
+    }
+    if (parse_proxy_url(req->url, endpoint, err, err_len) != 0) {
+        return err;
+    }
+    if (req->username == NULL) {
+        return NULL;
+    }
+    if (endpoint->has_auth) {
+        return "SetProxy takes the login in Url or in Username and Password, not both";
+    }
+    endpoint->has_auth = true;
+    size_t user_len = snprintf(endpoint->user, sizeof(endpoint->user), "%s", req->username);
+    // a proxy that takes a username alone gets Basic "username:", the empty password
+    const char *password = "";
+    if (req->password != NULL) {
+        password = req->password;
+    }
+    size_t passwd_len = snprintf(endpoint->passwd, sizeof(endpoint->passwd), "%s", password);
+    if (user_len >= sizeof(endpoint->user) || passwd_len >= sizeof(endpoint->passwd)) {
+        snprintf(err, err_len, "SetProxy Username and Password must each be shorter than %zu characters",
+                 sizeof(endpoint->user));
+        return err;
+    }
+    return NULL;
+}
+
 bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void *ctx) {
     char dynamic_err[1024];
     tunnel_result result = {
@@ -541,6 +572,17 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
     };
     bool cmd_accepted = false;
     bool cmd_forces_save_file = true;
+
+    bool changes_identity = tnl_cmd->command == TunnelCommand_IdentityOnOff ||
+                            tnl_cmd->command == TunnelCommand_AddIdentity ||
+                            tnl_cmd->command == TunnelCommand_RemoveIdentity;
+    if (changes_identity && is_waiting_for_proxy_login()) {
+        ZITI_LOG(WARN, "rejected %s: waiting for SetProxy", TunnelCommands.name(tnl_cmd->command));
+        result.error = "waiting for a proxy login: send it with SetProxy first";
+        cb(&result, ctx);
+        return true;
+    }
+
     switch (tnl_cmd->command) {
         case TunnelCommand_SetLogLevel: {
             cmd_accepted = true;
@@ -602,6 +644,53 @@ bool process_tunnel_commands(const tunnel_command *tnl_cmd, command_cb cb, void 
             free_tunnel_set_intercept_only(&req);
             break;
         }
+        case TunnelCommand_SetProxy: {
+            cmd_accepted = true;
+            cmd_forces_save_file = false; // saved here, before the reply, so the reply can say the save failed
+            tunnel_set_proxy req = {0};
+            proxy_endpoint endpoint = {0};
+            const char *refused;
+            const char *proxy_override_source = get_proxy_override_source();
+            if (proxy_override_source != NULL) {
+                snprintf(dynamic_err, sizeof(dynamic_err), "the proxy is set with %s when ZET starts: SetProxy cannot "
+                                                           "change it", proxy_override_source);
+                result.error = dynamic_err;
+            } else if (tnl_cmd->data == NULL || parse_tunnel_set_proxy(&req, tnl_cmd->data, strlen(tnl_cmd->data)) < 0) {
+                result.error = "invalid command";
+            } else if (req.url == NULL || req.url[0] == '\0') {
+                if (req.username != NULL || req.password != NULL) {
+                    result.error = "SetProxy takes Username and Password only with Url";
+                } else {
+                    set_saved_proxy_url(NULL);
+                    set_proxy_login_in_memory(false);
+                    forget_proxy_login_sender();
+                    connect_without_proxy();
+                }
+            } else if ((refused = parse_set_proxy(&req, &endpoint, dynamic_err, sizeof(dynamic_err))) != NULL) {
+                result.error = (char *) refused;
+            } else {
+                set_saved_proxy_url(req.url);
+                set_proxy_login_in_memory(req.username != NULL);
+                forget_proxy_login_sender();
+                connect_through_proxy(&endpoint);
+                ZITI_LOG(INFO, "proxy is set to %s:%s", endpoint.host, endpoint.port);
+            }
+            if (result.error == NULL) {
+                send_tunnel_status("status");
+                if (uses_config_dir && !save_tunnel_status_to_file()) {
+                    result.error = "proxy is set, but config.json could not be saved";
+                } else {
+                    result.success = true;
+                    result.code = IPC_SUCCESS;
+                }
+            }
+            if (result.error != NULL) {
+                ZITI_LOG(WARN, "SetProxy failed: %s", result.error);
+            }
+            free_tunnel_set_proxy(&req);
+            break;
+        }
+
         case TunnelCommand_UpdateTunIpv4: {
             cmd_accepted = true;
             process_update_tun_ipv4_cmd(tnl_cmd->data, &result);
