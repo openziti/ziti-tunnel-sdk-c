@@ -255,6 +255,31 @@ static void on_hosted_client_connect_complete(ziti_connection clt, int err) {
 }
 
 
+/**
+ * accepts the client once the server connection is up, reporting the underlay addresses of the
+ * server connection with the circuit. An address that can't be read is left out.
+ * With a host.v1 proxy the connection goes to the proxy, so the remote address is the proxy's, as
+ * the router reports for its own proxied terminators.
+ */
+static int accept_hosted_client(hosted_io_context io) {
+    // a lookup that fails leaves its address AF_UNSPEC, which the SDK leaves out
+    struct sockaddr_storage local = {0}, remote = {0};
+    int local_len = sizeof(local), remote_len = sizeof(remote);
+    if (io->server.tcp.type == UV_UDP) {
+        uv_udp_getsockname(&io->server.udp, (struct sockaddr *) &local, &local_len);
+        uv_udp_getpeername(&io->server.udp, (struct sockaddr *) &remote, &remote_len);
+    } else {
+        uv_tcp_getsockname(&io->server.tcp, (struct sockaddr *) &local, &local_len);
+        uv_tcp_getpeername(&io->server.tcp, (struct sockaddr *) &remote, &remote_len);
+    }
+
+    ziti_accept_opts opts = {
+            .local_addr = (const struct sockaddr *) &local,
+            .remote_addr = (const struct sockaddr *) &remote,
+    };
+    return ziti_accept_with_opts(io->client, &opts, on_hosted_client_connect_complete, NULL);
+}
+
 static void complete_hosted_tcp_connection(hosted_io_context io_ctx) {
     ZITI_LOG(DEBUG, "hosted_service[%s], client[%s]: connected to server %s", io_ctx->service->service_name,
              io_ctx->client_identity, io_ctx->resolved_dst);
@@ -270,7 +295,7 @@ static void complete_hosted_tcp_connection(hosted_io_context io_ctx) {
                  io_ctx->service->service_name, io_ctx->client_identity);
     }
 
-    ziti_accept(io_ctx->client, on_hosted_client_connect_complete, NULL);
+    accept_hosted_client(io_ctx);
 }
 
 /**
@@ -888,7 +913,7 @@ static void on_hosted_client_connect_resolved(uv_getaddrinfo_t* ai_req, int stat
         ZITI_LOG(ERROR, "hosted_service[%s], client[%s]: uv_udp_connect failed: %s",
                  io->service->service_name, io->client_identity, uv_strerror(uv_err));
         hosted_server_close(io);
-    } else if (ziti_accept(io->client, on_hosted_client_connect_complete, NULL) != ZITI_OK) {
+    } else if (accept_hosted_client(io) != ZITI_OK) {
         ZITI_LOG(ERROR, "ziti_accept failed");
         hosted_server_close(io);
     }

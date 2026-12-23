@@ -8,6 +8,7 @@ target_compile_definitions(ziti-tunnel-sdk-c
 add_library(ziti-tunnel-cbs-c STATIC
         ziti_tunnel_cbs.c
         ziti_hosting.c
+        underlay_addr.c
         ziti_tunnel_ctrl.c
         ziti_instance_state.c
         ziti_instance.h
