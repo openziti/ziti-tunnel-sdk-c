@@ -94,6 +94,11 @@ void do_query(const dns_question *q, dns_message *resp, resolver_t *resolver);
 // adds the supported records from the answer section of a parsed DNS response to resp.
 // malformed records are dropped.
 void format_dns_answers(ns_msg *ans, dns_message *resp);
+
+// parses a response that the resolver returned rc for, after writing at most buf_sz bytes of it to msg.
+// returns 0 when ans holds the parsed response, the buffer size the response needs when it did not fit,
+// or -1 when the query failed or the response is malformed or truncated.
+int parse_dns_response(const uint8_t *msg, int rc, int buf_sz, ns_msg *ans);
 #endif
 
 int parse_dns_req(dns_message *msg, const unsigned char* buf, size_t buflen);

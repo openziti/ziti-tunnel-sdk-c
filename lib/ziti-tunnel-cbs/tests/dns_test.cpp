@@ -256,4 +256,70 @@ TEST_CASE("format dns answers drops name that leaves the record data", "[dns]") 
 
     free_dns_message(&msg);
 }
+
+TEST_CASE("format dns answers TXT returns the first character-string", "[dns]") {
+    dns_host_init();
+
+    dns_resp_builder b;
+    b.rr(ns_t_txt, {0x02, 'h', 'i', 0x03, 'y', 'o', 'u'});
+
+    dns_message msg = {0};
+    b.format(&msg);
+
+    REQUIRE(count_answers(&msg) == 1);
+    CHECK_THAT(msg.answer[0]->data, Catch::Matches("hi"));
+
+    free_dns_message(&msg);
+}
+
+TEST_CASE("format dns answers drops TXT string that leaves the record data", "[dns]") {
+    dns_host_init();
+
+    dns_resp_builder b;
+    // the character-string claims more octets than the record holds and continues into the next record
+    b.rr(ns_t_txt, {0x08, 'h', 'i'});
+    b.rr(ns_t_txt, {0x05, 'h', 'e', 'l', 'l', 'o'});
+
+    dns_message msg = {0};
+    b.format(&msg);
+
+    REQUIRE(count_answers(&msg) == 1);
+    CHECK_THAT(msg.answer[0]->data, Catch::Matches("hello"));
+
+    free_dns_message(&msg);
+}
+
+TEST_CASE("parse dns response", "[dns]") {
+    dns_resp_builder b;
+    b.rr(ns_t_txt, {0x05, 'h', 'e', 'l', 'l', 'o'});
+    // exact size heap copy lets memory checkers see reads past the end of the message
+    std::vector<uint8_t> msg(b.buf);
+    msg.shrink_to_fit();
+    int len = (int)msg.size();
+    ns_msg ans;
+
+    SECTION("complete response") {
+        REQUIRE(parse_dns_response(msg.data(), len, len, &ans) == 0);
+        CHECK(ns_msg_count(ans, ns_s_an) == 1);
+    }
+
+    SECTION("query failed") {
+        CHECK(parse_dns_response(msg.data(), -1, len, &ans) == -1);
+    }
+
+    SECTION("response did not fit") {
+        // the resolver copied only the first len bytes and returned the full length; nothing past len may be read
+        CHECK(parse_dns_response(msg.data(), len + 1000, len, &ans) == len + 1000);
+    }
+
+    SECTION("malformed response") {
+        msg[7] = 2; // ancount claims a record that is not there
+        CHECK(parse_dns_response(msg.data(), len, len, &ans) == -1);
+    }
+
+    SECTION("truncated response that fits") {
+        msg[2] |= 0x02; // TC
+        CHECK(parse_dns_response(msg.data(), len, len, &ans) == -1);
+    }
+}
 #endif

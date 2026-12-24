@@ -145,41 +145,51 @@ static int fmt_txt(const ns_msg *msg, const ns_rr* rr, dns_answer *ans, size_t m
 
 #else
 
+int parse_dns_response(const uint8_t *msg, int rc, int buf_sz, ns_msg *ans) {
+    if (rc < 0) {
+        return -1;
+    }
+    // the response did not fit. glibc's TCP fallback copies buf_sz bytes but returns the full length.
+    if (rc > buf_sz) {
+        return rc;
+    }
+    memset(ans, 0, sizeof(*ans));
+    if (ns_initparse(msg, rc, ans) < 0) {
+        return -1;
+    }
+    // the resolver already retried a truncated UDP response over TCP, so a truncated response that fits will not get better
+    if (ns_msg_getflag(*ans, ns_f_tc)) {
+        return -1;
+    }
+    return 0;
+}
+
 static uint8_t *send_and_parse_query(const dns_question *q, int class, ns_msg *ans, resolver_t *resolver) {
     int buf_sz = PACKETSZ;
-    uint8_t *resp_msg = NULL;
-    int rc;
 
-    for (int attempt = 0; attempt < 2; attempt++) { // retry the query with a larger buffer if first attempt was truncated
-        resp_msg = calloc(buf_sz, sizeof(uint8_t));
-        memset(ans, 0, sizeof(dns_question));
-        rc = res_nquery(resolver, q->name, class, (int)q->type, resp_msg, buf_sz);
+    for (int attempt = 0; attempt < 2; attempt++) { // retry the query with a larger buffer if the response did not fit
+        uint8_t *resp_msg = calloc(buf_sz, sizeof(uint8_t));
+        int rc = res_nquery(resolver, q->name, class, (int)q->type, resp_msg, buf_sz);
         if (rc < 0) {
             ZITI_LOG(DEBUG, "res_query for %s failed", q->name);
-            break;
+            free(resp_msg);
+            return NULL;
         }
-        ns_initparse(resp_msg, rc, ans);
-        bool trunc = ns_msg_getflag(*ans, ns_f_tc);
-        if (!trunc) {
-            break;
-        } else {
-            if (attempt == 0) {
-                ZITI_LOG(DEBUG, "dns response truncated, repeating query with %d byte buffer", rc);
-                free(resp_msg);
-                resp_msg = NULL;
-                buf_sz = rc; // try again with large enough buffer
-            } else {
-                rc = -1;
-            }
+        int status = parse_dns_response(resp_msg, rc, buf_sz, ans);
+        if (status == 0) {
+            return resp_msg;
         }
-    }
-
-    if (rc < 0) {
         free(resp_msg);
-        resp_msg = NULL;
+        if (status < 0) {
+            ZITI_LOG(DEBUG, "dns response for %s is malformed or truncated", q->name);
+            return NULL;
+        }
+        ZITI_LOG(DEBUG, "dns response for %s needs %d bytes, repeating query with a larger buffer", q->name, status);
+        buf_sz = status;
     }
 
-    return resp_msg;
+    ZITI_LOG(DEBUG, "dns response for %s did not fit after retry", q->name);
+    return NULL;
 }
 
 void format_dns_answers(ns_msg *ans, dns_message *resp) {
@@ -197,7 +207,7 @@ void format_dns_answers(ns_msg *ans, dns_message *resp) {
                 a->type = ns_rr_type(rr);
                 a->data = malloc(PACKETSZ);
                 if (fmt(ans, &rr, a, PACKETSZ) < 0) {
-                    ZITI_LOG(WARN, "dropping malformed answer record[%d] type[%d] rdlen[%d]",
+                    ZITI_LOG(DEBUG, "dropping malformed answer record[%d] type[%d] rdlen[%d]",
                              i, (int)ns_rr_type(rr), (int)ns_rr_rdlen(rr));
                     free_dns_answer(a);
                     free(a);
@@ -259,15 +269,19 @@ static int fmt_mx(const ns_msg * msg, const ns_rr* rr, dns_answer *ans, size_t m
 
 static int fmt_txt(const ns_msg *msg, const ns_rr* rr, dns_answer *ans, size_t max) {
     const uint8_t *ptr = ns_rr_rdata(*rr);
-    unsigned int len = ns_rr_rdlen(*rr);
-    // record data starts with the length octet of the first character-string
-    if (len < 1 || max < 1) {
+    unsigned int rdlen = ns_rr_rdlen(*rr);
+    // only the first character-string is returned: the intercepting side answers with a single character-string.
+    // it starts with its length octet, and must be contained in the record data.
+    if (rdlen < 1 || max < 1) {
         return -1;
     }
-    if (len > max) {
-        len = (unsigned int)max;
+    unsigned int len = ptr[0];
+    if (len > rdlen - 1) {
+        return -1;
     }
-    len--;
+    if (len > max - 1) {
+        len = (unsigned int)(max - 1);
+    }
     memcpy((char*)ans->data, ptr+1, len);
     ((char*)ans->data)[len] = 0;
     return (int)len;
